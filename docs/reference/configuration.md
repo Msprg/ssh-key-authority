@@ -38,7 +38,7 @@ The settings whose built-in default differs from the example file:
 |---|---|---|
 | `[monitoring] status_file_timeout` | `93600` | `7200` |
 | `[privacy] history_username_env_default` | `1` | disabled |
-| `[session] timeout` | not present | PHP's own `session.gc_maxlifetime` |
+| `[session] timeout` | not present | not used; `[security] session_timeout` decides |
 
 ## Web
 
@@ -83,7 +83,10 @@ footer = 'SSH Key Authority version %v'
 
 The sync daemon, and `sync.php --all` or `--host`, start the sync of each server as a separate
 `sync.php --id` process under `/usr/bin/timeout` with a limit of 60 seconds. With `BusyBox`, SKA calls
-`timeout -t 60`; with any other value it calls `timeout 60s` (GNU syntax). `sync.php --id` run by hand is
+`timeout -t 60`; with any other value it calls `timeout --preserve-status -k 240s 60s` (GNU syntax): the
+process gets `SIGTERM` after 60 seconds and, if it has still not ended 240 seconds after that, `SIGKILL`.
+What the two signals do to a sync is described in
+[How keys reach servers](../concepts/key-distribution.md#the-sync-daemon). `sync.php --id` run by hand is
 not wrapped. Run `timeout --version` on
 the SKA host to see which one you have.
 
@@ -118,13 +121,16 @@ default_key_supervision = full
 
 ### Session timeout
 
-`session_timeout` is measured from the user's last request, not from login. The PHP session file can still
-be removed earlier by PHP's session garbage collection (see [Session](#session)), so the PHP side has to
-allow at least the same lifetime.
+`session_timeout` is measured from the user's last request, not from login. SKA also sets PHP's
+`session.gc_maxlifetime` to this value, so PHP's own session garbage collection does not remove a session
+file earlier. With `0`, session files are kept for 30 days without a request. On installations without
+Docker, a cleanup job of the distribution can still remove the files earlier; see [Session](#session).
 
 ### Host key settings
 
-The sync connects to a server only if its SSH host key matches the one SKA stored on the first connection.
+The sync connects to a server only if its SSH host key matches the one SKA has stored for it. A host key
+seen for the first time is stored only after the server accepted the sync key and, with
+`host_key_collision_protection = 1`, the key turned out not to belong to another managed server.
 
 `host_key_reset_restriction`:
 
@@ -135,11 +141,16 @@ The sync connects to a server only if its SSH host key matches the one SKA store
 `host_key_collision_protection`:
 
 - `1`: if another server with key management enabled has the same host key, the sync of the server aborts
-  with "Multiple hosts with same host key."
+  with "Multiple hosts with same host key: ...", naming the other servers.
 - `0`: the sync proceeds. Any value other than `1` disables the check.
 
 Independently of these settings, the sync always refuses a server when another managed server resolves to
-the same IP address with the same port and jumphosts.
+the same IP address with the same port and jumphosts ("Multiple hosts with same IP address: ...", naming them).
+
+In both cases the other servers get one sync queued, so that every entry involved shows the message (with
+a host key seen for the first time, only the server being connected to is refused). A decommissioned
+server is compared with the managed ones too and is not cleaned up while it shares its address or host
+key with one of them.
 
 ### Hostname verification
 
@@ -185,22 +196,26 @@ min_ed25519_bits = 256
 
 ## Session
 
-This section is not in the example file.
+This section is not in the example file and is not needed.
 
 | Key | Type | If missing | Description |
 |---|---|---|---|
-| `timeout` | seconds | PHP's `session.gc_maxlifetime` | Lifetime of PHP session data for garbage collection. |
+| `timeout` | seconds | not used | Left over from versions up to 1.6.0. Can only lengthen the lifetime of PHP session files. |
 
-When the value is numeric, SKA sets PHP's `session.gc_maxlifetime` to it. A value of `0` or below sets it to `28800`. When the
-key is missing, the PHP setting is left alone; in a stock `php.ini` it is 1440 seconds. SKA also runs PHP's
-session garbage collection on about one request in a thousand, and that collection deletes sessions idle
-for longer than `gc_maxlifetime`. Without this key, a user can therefore be logged out after about 24
-minutes of inactivity even though `[security] session_timeout` allows 8 hours.
+SKA always sets PHP's `session.gc_maxlifetime` from `[security] session_timeout` (30 days when that is
+`0`). A numeric `[session] timeout` is honoured only when it is larger than that value; a smaller one is
+ignored, and the key can be removed. SKA also runs PHP's session garbage collection on about one request
+in a thousand, and that collection deletes session files idle for longer than `gc_maxlifetime`.
 
-This key is not enough on Debian-based systems, including the Docker image: the PHP package's own cleanup
-job deletes session files according to the `php.ini` value and does not see the value SKA sets at run
-time. Set `session.gc_maxlifetime` in a PHP ini file as well, as described in
-[Security](../operations/security.md#session-files-can-expire-earlier).
+In the Docker image nothing else is needed: its php-fpm pool keeps SKA's sessions in a directory of its
+own (`/var/lib/ska/sessions`), which the cleanup job of the Debian PHP package does not touch, so no
+`php.ini` override is required.
+
+Without Docker on Debian or Ubuntu, the PHP package's own cleanup job deletes session files according to
+the `php.ini` value (1440 seconds in a stock `php.ini`) and does not see the value SKA sets at run time.
+Set `session.gc_maxlifetime` in a PHP ini file as well, or give SKA a session directory of its own, as
+described in [Security](../operations/security.md#session-files-can-expire-earlier) and
+[Install without Docker](../getting-started/bare-metal.md#php-fpm).
 
 ```ini
 [session]

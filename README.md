@@ -105,10 +105,11 @@ Quick start (Docker)
 
        ssh-keygen -b 4096 -m pem -f data/ska/config/keys-sync
 
-   The sync daemon runs as `keys-sync` inside the container and must be able to read the private key. To
-   avoid matching UIDs with the host, mount the pair as `config/keys-sync.host` and
-   `config/keys-sync.pub.host` instead. The container then installs copies with the right owner at every
-   start. This only works if `config/` itself is not mounted read-only.
+   Only the user `keys-sync` inside the container (sync daemon and the scan for unmanaged keys) may read
+   the private key; the web interface must not. The example compose file therefore mounts `config.ini`
+   and the pair as single files, the pair as `config/keys-sync.host` and `config/keys-sync.pub.host`. The
+   container installs copies with the right owner at every start, and prints a `WARNING` at start if the
+   web user can read the private key. Create all three files before the first start.
 
 4. Start it:
 
@@ -159,8 +160,9 @@ Composer, a web server with PHP-FPM, and MySQL 8.0+ or MariaDB 10.11+.
 
 4. Copy `config/config.ini.example` to `config/config.ini` and edit it. Generate `config/keys-sync` as in
    the Docker steps.
-5. Run `scripts/ldap_update.php` and `scripts/supervise_external_keys.php` from cron. See `etc/cron.d/ska`
-   for the schedule used in the image.
+5. Run `scripts/ldap_update.php` (as `www-data`) and `scripts/supervise_external_keys.php` (as
+   `keys-sync`) from cron. See `etc/cron.d/ska` for the schedule used in the image, and
+   `etc/logrotate.d/ska` for rotating their logs.
 6. Install the sync daemon from `services/systemd/keys-sync.service` (or `services/init.d/keys-sync`). Set
    the path and user, then enable it.
 

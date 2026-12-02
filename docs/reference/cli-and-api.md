@@ -49,7 +49,9 @@ Behaviour to be aware of:
   up to 20 at a time, each wrapped in `timeout` with a limit of 60 seconds. The `timeout` variant is chosen
   by `[general] timeout_util` (see the [Configuration reference](configuration.md#general)).
 - The 60 second limit only stops a sync that has not connected yet. Once the SSH connection is up, the sync
-  ignores the SIGTERM that `timeout` sends and runs to the end, so a key file is never left half written.
+  ignores the SIGTERM that `timeout` sends, so a key file is never left half written. With GNU `timeout`
+  (`timeout --preserve-status -k 240s 60s`), a sync that has still not ended 240 seconds later is killed.
+  Under the sync daemon this is reported as "Internal error during sync" and retried.
 - `--id` syncs in the current process. Run by hand, it has no 60 second limit. A server with key management "none" or
   "other" is left alone.
 - `sync.php` starts its child processes by running the file itself, so it must stay executable and
@@ -60,10 +62,13 @@ Behaviour to be aware of:
   with terminal colour codes. For a decommissioned server it prints one line saying that all key files except
   `keys-sync` and `.hostnames` would be removed; it does not list them.
 - `--user` limits which key file is written. Files of other accounts are neither updated nor removed, and
-  unknown files in the key directory are not cleaned up. With `--preview`, `--user` only narrows the LDAP user
+  unknown files in the key directory are not cleaned up. Such a sync leaves the sync status of the whole
+  server alone unless it fails. With `--preview`, `--user` only narrows the LDAP user
   files; the files of all managed accounts are still printed.
 - A sync without `--user` removes files in the key directory that SKA did not generate, except `keys-sync`
   and `.hostnames`.
+- A key file whose content on the server is already what SKA would write is not rewritten; the output says
+  `No changes required for <account>`.
 - The account `keys-sync` never gets a key file from SKA.
 
 The result of each server is printed as timestamped lines and recorded as the server's sync status in SKA.
@@ -92,12 +97,22 @@ docker compose exec --user keys-sync ska-app php /srv/keys/scripts/sync.php --al
 
 The sync daemon. It reads the pending sync requests from the database (they are created when access changes
 in the web interface), marks each one as in progress and starts `sync.php --id <server>` for it, with
-`--user <account>` when the request is for one account. About 20 syncs run at the same time. It waits for
-the syncs it started, then checks for new requests again after one second. When a sync process exits with a
-non-zero status (for example because `timeout` stopped it), the server's status is set to
+`--user <account>` when the request is for one account. Up to 20 syncs run at the same time. The daemon
+does not wait for the syncs it started: it looks at them in passing and reads the requests again after a
+quarter of a second while syncs are running, after one second otherwise, so a new request is picked up
+within about a second. When a sync process exits with a
+non-zero status (for example because `timeout` killed a connected sync that did not end), the server's status is set to
 "sync failure" with "Internal error during sync" and a new sync is scheduled. The request is deleted
 afterwards. If the database connection is lost ("MySQL server has gone away"), the daemon reconnects every
 5 seconds until it succeeds.
+
+- One sync runs per server at a time; a request for a server that is being synced stays pending.
+- Several pending requests of one server are merged into one sync of the whole server.
+- A second request for the whole server is dropped when it is added while one is already waiting (one that
+  is being run or scheduled for later does not count).
+- At start, the daemon releases requests that a previous run left "in progress".
+- Every 10 seconds it writes a sign of life to the table `sync_daemon`; the web interface reports the
+  daemon as not running when that is older than two minutes.
 
 | Option | Meaning |
 |---|---|

@@ -61,8 +61,9 @@ A session ends after a period without activity: 8 hours by default. Every page y
 Administrators set the length with `session_timeout` in the `[security]` section (0 turns the timeout off), see
 [Configuration reference](../reference/configuration.md#session-timeout).
 
-A session can also end sooner: PHP deletes session data that has been idle for longer than its own
-`session.gc_maxlifetime`, which is 24 minutes in a stock `php.ini`, unless the administrators have raised it;
+On an installation without Docker a session can also end sooner: a cleanup job of the distribution deletes
+session data that has been idle for longer than the `session.gc_maxlifetime` in `php.ini`, which is 24 minutes
+in a stock `php.ini`, unless the administrators have raised it;
 see [Security](../operations/security.md#session-files-can-expire-earlier).
 
 Log out with "Logout" in the menu under your name at the top right. If an administrator disables your user, or

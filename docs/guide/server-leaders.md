@@ -206,9 +206,9 @@ the history username environment are described in the [Configuration reference](
 
 ### Host key reset
 
-SKA stores the server's SSH host key at the first connection and refuses to sync ("SSH host key verification
-failed") if the key later changes. After a legitimate change (for example a reinstalled server) the stored key
-must be cleared.
+SKA stores the server's SSH host key the first time the server accepts SKA's sync key, unless the key already
+belongs to another managed server, and refuses to sync ("SSH host key verification failed") if the key later
+changes. After a legitimate change (for example a reinstalled server) the stored key must be cleared.
 
 If `host_key_reset_restriction = 0` is set in the `[security]` section of `config.ini`, server leaders see the
 host key on the Settings tab with a **Clear** button. Clear it and choose **Change settings**: SKA queues a sync
@@ -223,7 +223,9 @@ without the setting, only administrators can do this.
 
 On managed servers, the top of the server page shows the sync status: the message of the last sync, or "Not
 synced yet". While a sync is pending, the page shows "Pending" and checks again until the sync has run. Unless the
-last sync succeeded, an **Explain** button links to the matching section of the help page.
+last sync succeeded, an **Explain** button opens an explanation of the message in place: what happened for this
+server and what to check or do, with a link to the list of all messages on the help page. The address and the
+jumphosts of the server are only named to administrators and to leaders of the server.
 
 Each account has its own status:
 

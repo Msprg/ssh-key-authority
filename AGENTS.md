@@ -64,6 +64,31 @@ This document gives AI agents enough context to work safely in this repo.
   - `model/sshdconfig.php` evaluates the collected sshd directives the way sshd does (first value wins,
     Include in place, Match blocks). Text from target servers is untrusted: only allowlisted directives are
     stored, and it is always escaped on output.
+- Connecting to a server: `Server::connect_ssh()` (used by the sync and by key supervision) resolves the name,
+  refuses a server that shares its address or host key with another managed entry, and only then returns.
+  - A collision is reported with the names of the other entries, and those get one sync queued so that their
+    status says the same (`resync_colliding_servers()`); a failing server already has a retry scheduled, which
+    is what keeps this from looping. A decommissioned entry is compared with managed ones too: cleaning it up
+    would empty the key directory of a live server that is the same machine.
+  - A host key seen for the first time is stored only after the server accepted the sync key and the key
+    turned out not to belong to another entry. A name that does not resolve is never stored as an address.
+  - Connection failures are fixed texts starting with "SSH connection failed" (`SSH::describe_connect_failure()`);
+    the status text is logged as an event whenever it changes, so never put variable detail (errno text, timing)
+    into it. Details go to the error log.
+- Records: `Record::update()` writes only the fields this object assigned or changed and refreshes the rest
+  from the database. Jobs hold objects for minutes; writing a whole stale row back is what used to turn a fresh
+  "Synced successfully" red and put a cleared host key back. Do not reintroduce "write whatever differs".
+- Sync requests: one request per server waits at a time (`SyncRequestDirectory::add_sync_request()` drops a
+  second one; a running or scheduled one does not count), the daemon runs one sync per server at a time and
+  releases requests left "in progress" when it starts. A sync of a single account (`--user`) never sets the
+  status of the whole server to success.
+- Sync daemon (`scripts/syncd.php`): it looks at its sync processes in passing (`SyncProcess::poll()`) and never
+  waits for one, so a request ("Sync now") starts within a second even while other syncs are stuck on
+  unreachable servers. Every 10 seconds it notes the time in `sync_daemon`; `SyncDaemonStatus` tells the pages
+  when that sign of life is older than two minutes, and they say that the daemon is not running (server list,
+  server page, and next to a pending status) instead of showing "Pending" for ever.
+- "Explain" on the server page: `SyncStatusExplanation` turns the status message into what happened and what
+  to do, for that server and that viewer. A new status message needs an entry there and in `templates/help.php`.
 - Periodic tasks:
   - `scripts/ldap_update.php` (LDAP sync)
   - `scripts/supervise_external_keys.php` (detect external keys)
@@ -77,7 +102,7 @@ See `migrations/00x.php` for schema.
 - Keys: `public_key`
 - Access rules: `access`, `access_option`
 - Events/audit: `entity_event`, `server_event`
-- Sync: `sync_request`, `external_key`
+- Sync: `sync_request`, `external_key`, `sync_daemon` (one row, sign of life of the sync daemon)
 - Facts collected from target servers: `server_host_facts` (one JSON snapshot per server)
 
 ## Development and runtime notes
@@ -86,9 +111,11 @@ See `migrations/00x.php` for schema.
   on a checkout, else `dev`. Releasing = publishing a GitHub release whose tag is the version.
 - PHP 8.2+, MySQL/MariaDB, LDAP.
 - Docker is the preferred deployment method (`Dockerfile`, `docker-compose.yml`).
-- Container start goes through `scripts/docker-entrypoint.sh`: it fixes ownership of the bind-mounted
-  `/var/log/ska` (www-data) and `/var/local/keys-sync` (keys-sync) dirs, installs the mounted sync key
-  pair, then execs supervisord. Without this, cron jobs silently fail on root-owned host dirs.
+- Container start goes through `scripts/docker-entrypoint.sh`: it fixes ownership of the log files in the
+  bind-mounted `/var/log/ska` (each belongs to the user of its cron job: `ldap_update` runs as www-data,
+  `supervise_external_keys` as keys-sync because it needs the sync key) and of `/var/local/keys-sync`,
+  installs the mounted sync key pair, warns when the web user can read the private key, then execs
+  supervisord. Without this, cron jobs silently fail on root-owned host dirs.
 - Cron and supervisor configs live under `etc/`.
 - Web assets in `public_html/` (Bootstrap + jQuery).
 
@@ -105,6 +132,13 @@ See `migrations/00x.php` for schema.
 - Do not change key file paths without updating docs and server config.
 - Avoid modifying LDAP queries without checking group/user assumptions.
 - Keep audit/event logging intact when altering access flows.
+
+## Diagnosing an installation
+- `scripts/collect_diagnostics.php` prints a read-only report (environment, configuration without secrets,
+  server table with status, last message and its age, collision groups, contradictions between sync status
+  and supervision, sync queue, recent events of unhealthy servers, log tails). It does not load the
+  application, so it also runs against older releases: `docker exec -i <container> php -- --probe /srv/keys <
+  scripts/collect_diagnostics.php`. Ask for its output before guessing at a production problem.
 
 ## Testing guidance
 - No automated tests in repo.

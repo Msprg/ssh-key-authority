@@ -14,14 +14,43 @@ and plain-text logs. This page lists them and suggests what to watch.
 | nginx access and error log | container output |
 | supervisord's own messages | container output |
 | php-fpm master log | `/var/log/php8.2-fpm.log` inside the container (Debian's default, not changed by the image) |
-| `scripts/ldap_update.php` (every minute) | `/var/log/ska/ldap_update.log` |
-| `scripts/supervise_external_keys.php` (every 5 minutes) | `/var/log/ska/supervise_external_keys.log` |
+| `scripts/ldap_update.php` (every minute, as `www-data`) | `/var/log/ska/ldap_update.log` |
+| `scripts/supervise_external_keys.php` (every 5 minutes, as `keys-sync`) | `/var/log/ska/supervise_external_keys.log` |
+| Entrypoint checks at container start (`ska-entrypoint: ...`) | container output |
 
 supervisord passes the stdout and stderr of its four programs (php-fpm, nginx, cron, keys-syncd) on as the
 container output. The cron jobs append to the files in `/var/log/ska`, which is a
-volume. Nothing in the image rotates these two files. `ldap_update.php` prints a block for every user and
-group on every run, so `ldap_update.log` grows quickly; rotate it on the host. The health check requests
-(every 30 seconds) also appear in the nginx access log.
+volume. The health check requests (every 30 seconds) also appear in the nginx access log.
+
+#### What the cron logs contain
+
+`ldap_update.php` writes one line at the end of every run, and before it one line for every change it made
+and every problem it found:
+
+```text
+2026-11-26T10:15:02+00:00 user jdoe: removed from group: ska-admins; no longer active
+2026-11-26T10:15:02+00:00 WARNING: user asmith: LDAP entry has no 'mail' attribute. Keeping the stored value. The user cannot log in until it is set in the directory.
+2026-11-26T10:15:03+00:00 ldap_update: finished: 212 users (209 from LDAP, 1 changed, 1 deactivated, 4 not in LDAP, 0 not synced), 31 groups (0 renamed, 0 with errors)
+```
+
+A warning or error is repeated on every run for as long as its cause exists. To see what the script does for
+every user and group, run it by hand with `--verbose`
+(see [LDAP and Active Directory](ldap.md#the-ldap-update-job)).
+
+When a job is due while its previous run is still going, cron does not start it and writes one line to the
+log of that job:
+
+```text
+2026-11-26T10:20:01+00:00 supervise_external_keys: run skipped, the previous run is still going
+```
+
+#### Log rotation
+
+The image rotates `/var/log/ska/*.log` with logrotate (`/etc/logrotate.d/ska`, started once a day by cron
+in the container): weekly, or on the daily check when a file has passed 50 MB. Eight rotated files are
+kept and compressed from the second one on. The files are copied and emptied in place (`copytruncate`), so
+they keep their owners: `www-data` for `ldap_update.log` and `keys-sync` for
+`supervise_external_keys.log`. A job whose log belongs to another user does not start.
 
 ### Without Docker
 
@@ -55,8 +84,9 @@ A failed connection prints the reason instead of "Sync finished". The daemon its
 "Sync process spawning for: <server id>/<account>", "MySQL server has gone away" and "MySQL connection
 re-established" when it loses and regains the database, and "Received exit signal" on shutdown. Run with
 `--systemd`, as it is in the image and in the systemd unit, the daemon's own lines carry no timestamp. It
-prints the output of a sync process when that process ends; if the process wrote anything to stderr, only
-the stderr text is printed.
+prints the output of a sync process when that process ends, followed by anything the process wrote to
+stderr. At start it also logs "Picked up N sync request(s) left in progress by a previous run" if there
+were any.
 
 ### Syslog
 
@@ -86,7 +116,10 @@ nginx logs on a host install.
 
 - For a server whose key management is "Managed by SSH Key Authority", the **server page** shows the
   message of the last sync status change, "Pending" with a spinner while a
-  request is due, and an **Explain** link to the help for warnings and errors. It polls until the sync has
+  request is due, and, unless the last sync succeeded, an **Explain** button. It opens an explanation of
+  the message in place: what happened for this server and what to check or do, with a link to the list of
+  all messages on the help page. The address and the jumphosts of the server are only named to
+  administrators and leaders of the server. The page polls until the sync has
   finished. **Sync now** queues a full sync of the server.
 - Each account on the server page shows "Synced", "Failed", "Not synced", "Requested" or "Pending".
 - The **Servers** list can be filtered by sync status: "Sync success", "Sync warning", "Sync failure" and
@@ -221,20 +254,29 @@ The Dockerfile defines this check, run every 30 seconds (5 second timeout, 30 se
 retries):
 
 ```bash
-curl -fsS http://127.0.0.1:8080/
+curl -fsS -o /dev/null http://127.0.0.1:8080/style.css
 ```
 
-The compose files in the repository replace it with the same check against `http://localhost:8080/`, with
-the same timings.
+`docker-compose.yml.example` replaces it with the same check against `http://localhost:8080/style.css`,
+with the same timings.
 
-Without a session the request gets a redirect to `/login`, which counts as healthy. The check shows that
-nginx and PHP answer. It does not check the sync daemon, the cron jobs, LDAP or any target server. The
-container can be "healthy" while no key is distributed.
+The check requests a static file, which nginx serves itself. Up to 1.6.0 it requested `/`, and every probe
+left a PHP session file behind. The check therefore shows that nginx answers, not that PHP does. It does
+not check php-fpm, the database, the sync daemon, the cron jobs, LDAP or any target server. The container
+can be "healthy" while the web interface shows an error and no key is distributed.
 
 To see whether the daemon and cron are running inside the container:
 
 ```bash
 docker compose exec ska-app supervisorctl status
+```
+
+The sync daemon also notes the time in the database every 10 seconds (table `sync_daemon`). When that sign
+of life is older than two minutes, the Servers list and every server page show a red notice that the daemon
+is not running, and a pending sync status says so instead of waiting silently. To check it from outside:
+
+```sql
+SELECT TIMESTAMPDIFF(SECOND, last_seen, UTC_TIMESTAMP()) AS seconds_since_seen FROM sync_daemon;
 ```
 
 supervisord restarts any of its programs that exits. A program that exits within 5 seconds of being started
@@ -246,20 +288,22 @@ you start it again or restart the container.
 | Condition | How to see it |
 | --- | --- |
 | Container unhealthy, or not running | Docker health status |
-| `keys-syncd` or `cron` not running | `supervisorctl status` in the container; `systemctl status keys-sync` without Docker |
+| `keys-syncd` or `cron` not running | `supervisorctl status` in the container; `systemctl status keys-sync` without Docker; for the daemon also the notice on the Servers list and `sync_daemon.last_seen` |
 | A server's sync failed | Checkmk WARN on that server; Servers list filtered on "Sync failure"; `sync_status` endpoint |
 | SKA has lost contact with a server | Expired status file (Checkmk WARN) |
 | Unmanaged keys left unreviewed for 96 hours | `accounts_with_unnoticed_keys` (Checkmk WARN) |
 | Scan errors on a server | `key_supervision_error` (Checkmk WARN); New keys tab |
-| LDAP sync problems | `ERROR` and `WARNING` lines in `ldap_update.log`; a summary line "N user(s) could NOT be synced" at the end of a run. In that case the script also writes the summary to stderr and exits with status 1. |
-| Cron jobs silently not running | Log files in `/var/log/ska` no longer growing |
+| LDAP sync problems | `ERROR` and `WARNING` lines in `ldap_update.log`; a number other than 0 before "not synced" in the "finished" line. In that case the script also writes "N user(s) could NOT be synced" with the user names to stderr (which cron appends to the same log) and exits with status 1. |
+| Cron jobs not running | No new "ldap_update: finished" line every minute; `supervise_external_keys.log` no longer growing |
+| Cron jobs overlapping or hanging | "run skipped, the previous run is still going" lines, especially several in a row |
+| Sync key readable by the web user | `ska-entrypoint: WARNING` in the container output after a start, see [Install with Docker](../getting-started/docker.md#the-warning-at-start) |
 | Log volume filling up | Size of `/var/log/ska` |
 
-A run of `ldap_update.php` whose output does not reach the "LDAP Update Script Finished" banner stopped
-before it was done. (The "could NOT be synced" summary, when there is one, comes after that banner.)
+A run of `ldap_update.php` that printed lines but no "ldap_update: finished" line stopped before it was
+done; the PHP error is then in the log as well.
 A failed sync retries itself every 30 minutes, so a failure that persists means something on the server or
-the network needs fixing; [Troubleshoot access](../guide/troubleshoot-access.md) and the help page linked by
-**Explain** help find what.
+the network needs fixing; [Troubleshoot access](../guide/troubleshoot-access.md) and the explanation that
+**Explain** opens on the server page help find what.
 
 ## Running a sync by hand
 

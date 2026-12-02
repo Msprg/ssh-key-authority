@@ -297,13 +297,17 @@ refusing login` means the search found no entry for the username, usually a wron
 
 `scripts/ldap_update.php` keeps SKA in line with the directory. The Docker image runs it every minute from
 `etc/cron.d/ska` as `www-data`, under `flock` so that runs do not overlap, and appends its output to
-`/var/log/ska/ldap_update.log`. Nothing in the image rotates that file. Without Docker, install the same
+`/var/log/ska/ldap_update.log`. Without Docker, install the same
 cron line (see [Install without Docker](../getting-started/bare-metal.md#cron-jobs)).
 
-To run it by hand:
+A run prints one summary line, and before it one line for every change it made (a user deactivated,
+renamed, added to or removed from a group, a group renamed) and for every problem (`WARNING`, `ERROR`).
+Examples are in [Monitoring and logs](monitoring.md#what-the-cron-logs-contain).
+
+To run it by hand and see what it does for every user and group, add `--verbose`:
 
 ```bash
-docker compose exec --user www-data ska-app php /srv/keys/scripts/ldap_update.php
+docker compose exec --user www-data ska-app php /srv/keys/scripts/ldap_update.php --verbose
 ```
 
 ### What one run does

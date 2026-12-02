@@ -212,11 +212,27 @@ PHP yourself, for example `fastcgi_param HTTPS on;` in the nginx `location ~ \.p
 
 The default pool running as `www-data` works. Two settings are worth checking:
 
-- **Session lifetime.** PHP deletes session files idle for longer than `session.gc_maxlifetime` (1440
-  seconds by default), which logs users out before `[security] session_timeout` (8 hours by default) is
-  reached. Set `session.gc_maxlifetime = 28800` in an ini file that php-fpm loads, for example
-  `/etc/php/8.2/fpm/conf.d/99-ska.ini`, not in the php-fpm pool: Debian's session cleanup job does not read
+- **Session lifetime.** SKA tells PHP to keep idle session files for `[security] session_timeout` (8 hours
+  by default). On Debian and Ubuntu that is not enough: the session cleanup job of the PHP package deletes
+  files idle for longer than `session.gc_maxlifetime` in `php.ini` (1440 seconds by default), which logs
+  users out early. Set `session.gc_maxlifetime = 28800` in an ini file that php-fpm loads, for example
+  `/etc/php/8.2/fpm/conf.d/99-ska.ini`, not in the php-fpm pool: the cleanup job does not read
   pool files. The details are in [Security](../operations/security.md#session-files-can-expire-earlier).
+- **Session directory.** Better still, give SKA a session directory of its own, as the Docker image does:
+  create a directory that belongs to the php-fpm user with mode 0700 and name it as `session.save_path`
+  in the pool. The cleanup job of the PHP package does not look at pool settings and leaves it alone, so
+  only `session_timeout` decides how long a session file is kept. Old files are then removed by PHP's own
+  session garbage collection, which `core.php` switches on (about one request in 1000). That collection
+  cannot list Debian's default `/var/lib/php/sessions` (owned by root, mode 1733), so it needs a directory
+  that the php-fpm user can read:
+
+    ```bash
+    install -d -o www-data -g www-data -m 0700 /var/lib/ska/sessions
+    echo 'php_value[session.save_path] = /var/lib/ska/sessions' >> /etc/php/8.2/fpm/pool.d/www.conf
+    systemctl restart php8.2-fpm
+    ```
+
+    Changing the directory logs everybody out once.
 - **Restart after LDAP TLS changes.** libldap reads `/etc/ldap/ldap.conf` once per process (see
   [LDAPS certificate trust](#ldaps-certificate-trust)).
 
@@ -251,9 +267,9 @@ You can test outside PHP with `ldapsearch -H ldaps://ldap.example.com -x -b '' -
 - `scripts/supervise_external_keys.php` every 5 minutes: looks for keys on target servers that SKA does not
   manage and refreshes the server facts used by [Troubleshoot access](../guide/troubleshoot-access.md).
 
-`supervise_external_keys.php` connects to every server with `config/keys-sync`. The shipped file runs it as
-`www-data`, which only works if `www-data` can read the private key. On a host install, run it as `keys-sync`
-instead and keep the private key away from the web server:
+`supervise_external_keys.php` connects to every server with `config/keys-sync`, so it runs as `keys-sync`
+and the private key stays away from the web server. `ldap_update.php` runs as `www-data`. Each job needs a
+log file owned by its user:
 
 ```bash
 mkdir -p /var/log/ska
@@ -262,16 +278,29 @@ chown www-data:www-data /var/log/ska/ldap_update.log
 chown keys-sync:keys-sync /var/log/ska/supervise_external_keys.log
 ```
 
+The shipped file keeps its lock files in `/run/ska`, which the container creates at every start. On a host,
+`/run` is emptied at boot, so use lock files in `/tmp` instead (each job has its own, and each is only ever
+opened by one user):
+
 ```bash title="/etc/cron.d/ska"
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
-*/1 * * * * www-data  /usr/bin/flock -n /tmp/ldap_update.lock /usr/bin/php /srv/keys/scripts/ldap_update.php >> /var/log/ska/ldap_update.log 2>&1
-*/5 * * * * keys-sync /usr/bin/flock -n /tmp/supervise_external_keys.lock /usr/bin/php /srv/keys/scripts/supervise_external_keys.php >> /var/log/ska/supervise_external_keys.log 2>&1
+*/1 * * * * www-data  /usr/bin/flock -n -E 75 /tmp/ska_ldap_update.lock /usr/bin/php /srv/keys/scripts/ldap_update.php >> /var/log/ska/ldap_update.log 2>&1 || { [ $? -eq 75 ] && echo "$(date -Is) ldap_update: run skipped, the previous run is still going" >> /var/log/ska/ldap_update.log; }
+*/5 * * * * keys-sync /usr/bin/flock -n -E 75 /tmp/ska_supervise_external_keys.lock /usr/bin/php /srv/keys/scripts/supervise_external_keys.php >> /var/log/ska/supervise_external_keys.log 2>&1 || { [ $? -eq 75 ] && echo "$(date -Is) supervise_external_keys: run skipped, the previous run is still going" >> /var/log/ska/supervise_external_keys.log; }
 ```
 
+`flock -n` does not start a job while its previous run is still going. `-E 75` gives that case its own exit
+status, and the part after `||` then writes one line to the log, so a skipped run leaves a trace. If you
+used this crontab before with `supervise_external_keys.php` running as `www-data`, the new lock file names
+avoid a left-over lock file that `keys-sync` cannot open.
+
 If the log file is not writable by the user in the crontab, the shell cannot open it and the job never runs,
-without any error in the SKA interface. Rotate these logs with logrotate; SKA does not.
+without any error in the SKA interface.
+
+To rotate the two logs, copy `etc/logrotate.d/ska` from the repository to `/etc/logrotate.d/ska` (owner
+root, mode 644). It rotates weekly, or earlier when a file passes 50 MB, keeps eight compressed files and
+leaves the owners of the log files as they are.
 
 ## Sync daemon
 
@@ -366,7 +395,10 @@ systemctl restart keys-sync.service
 ```
 
 Database migrations are applied automatically by the next request or script. Restart the sync daemon after
-every update, because it keeps the code it was started with. Compare `config/config.ini.example` with your
+every update of the code (`systemctl restart keys-sync`), because it keeps the code it was started with.
+A daemon from before this release that is left running also does not write the sign of life that the web
+interface looks for (table `sync_daemon`): two minutes after the update, the Servers list and the server
+pages report the sync daemon as not running although the old process is still there. Compare `config/config.ini.example` with your
 `config.ini` for new settings. Migrations only go forward, so take a backup before updating.
 
 ## Backups

@@ -90,34 +90,38 @@ turns the timeout off. See [Configuration reference](../reference/configuration.
 ### Session files can expire earlier
 
 `session_timeout` is checked by SKA, but PHP deletes session files on its own, and a deleted session file means
-the user has to log in again. Three things are involved:
+the user has to log in again. Two things delete them:
 
 - **PHP's garbage collection** deletes session files that have been idle longer than
   `session.gc_maxlifetime`. `core.php` makes it run on about one request in 1000
-  (`gc_probability = 1`, `gc_divisor = 1000`).
-- **`core.php` changes `gc_maxlifetime` only if `config.ini` has a `[session]` section with a `timeout`
-  key.** This key is not in `config.ini.example` and is separate from `[security] session_timeout`. With a
-  value above 0 it is used as `gc_maxlifetime`; with `0` or a negative value, 28800 is used. Without the
-  section, PHP's own setting applies, which is 1440 seconds (24 minutes) unless you changed it.
+  (`gc_probability = 1`, `gc_divisor = 1000`) and sets `gc_maxlifetime` to `[security] session_timeout`, so
+  this never ends a session early. With `session_timeout = 0` it uses 30 days: a session that has not been
+  used for that long ends even though the timeout is off.
 - **Debian and Ubuntu PHP packages** also run a cleanup job (`/usr/lib/php/sessionclean`, from cron or a
   systemd timer) every 30 minutes. It deletes session files older than the largest `session.gc_maxlifetime`
-  it finds in the `php.ini` files and their `conf.d` directories. It does not see values set with `ini_set()`
-  or in a php-fpm pool. The Docker image is based on Debian 12 and runs cron, so this job is active there.
+  it finds in the `php.ini` files and their `conf.d` directories, in the session directory named there. It
+  does not see values set by SKA at run time or in a php-fpm pool. In a stock `php.ini` the value is 1440
+  seconds (24 minutes).
 
-With the example configuration, a user can therefore be logged out after about 24 minutes of inactivity,
-although `session_timeout` says 8 hours. To get the configured timeout, set `session.gc_maxlifetime` to at
-least the same value in an ini file of the PHP SAPI that serves SKA, for example
-`/etc/php/8.2/fpm/conf.d/99-ska-session.ini`:
+**Docker image:** nothing to do. The php-fpm pool of the image stores SKA's sessions in
+`/var/lib/ska/sessions`, a directory the Debian job does not look at, so only `session_timeout` decides.
+The directory is not a volume, so recreating the container logs everybody out.
+
+**Without Docker on Debian or Ubuntu:** sessions are in the distribution's session directory, and the
+cleanup job logs users out after about 24 minutes of inactivity although `session_timeout` says 8 hours.
+Set `session.gc_maxlifetime` to at least the same value in an ini file of the PHP SAPI that serves SKA, for
+example `/etc/php/8.2/fpm/conf.d/99-ska-session.ini`, and restart php-fpm:
 
 ```ini
 session.gc_maxlifetime = 28800
 ```
 
-This covers PHP's own garbage collection and the Debian job. Restart php-fpm afterwards. In Docker, mount
-such a file into the container. If `session_timeout` is `0`, sessions still end when the file is deleted.
+Alternatively, give SKA a session directory of its own through `session.save_path` in the php-fpm pool, as
+the Docker image does; see [Install without Docker](../getting-started/bare-metal.md#php-fpm).
 
-In the Docker image, sessions are stored in `/var/lib/php/sessions`, which is not a volume, so recreating the
-container logs everybody out.
+Versions up to 1.6.0 read the lifetime from a `[session] timeout` key that is not in `config.ini.example`.
+If your `config.ini` has it, it is still honoured when it is larger than `session_timeout`; otherwise it
+can be removed.
 
 ## Forms and page headers
 
@@ -171,10 +175,12 @@ anything is written; the order is described in
 
 ### Host key verification
 
-On the first connection to a server, SKA stores the host key it receives (trust on first use). Later
-connections are refused with "SSH host key verification failed" if the server presents a different key. The
-key is checked before SKA authenticates. After adding a server, compare the host key shown on its Settings tab
-with the server's actual host key.
+SKA has no host key for a server it has never reached and accepts the one it receives (trust on first use).
+It stores that key only after the server accepted the sync key and, with collision protection on, the key
+turned out not to belong to another managed server. Later connections are refused with "SSH host key
+verification failed" if the server presents a different key. A stored key is checked before SKA
+authenticates. After adding a server, compare the host key shown on its Settings tab with the server's
+actual host key.
 
 ### Who can reset a host key
 
@@ -191,13 +197,21 @@ Clearing a host key is recorded in the server's log.
 
 ### Host key collisions
 
-With `host_key_collision_protection = 1` (default), a sync is refused with "Multiple hosts with same host key."
-if another server with key management enabled has the same stored host key. This catches a connection that has
-been redirected to a server SKA already knows. Cloned virtual machines that share host keys trigger it too;
-regenerate their host keys rather than turning the check off.
+With `host_key_collision_protection = 1` (default), a sync is refused with "Multiple hosts with same host
+key: ...", naming the other servers, if another server with key management enabled has the same stored host
+key. This catches a connection that has been redirected to a server SKA already knows. Cloned virtual
+machines that share host keys trigger it too; regenerate their host keys rather than turning the check off.
 
-Independently of this setting, a sync is refused with "Multiple hosts with same IP address" if another server
-with key management enabled resolves to the same IP address with the same port and jumphosts.
+Independently of this setting, a sync is refused with "Multiple hosts with same IP address: ...", naming the
+other servers, if another server with key management enabled resolves to the same IP address with the same
+port and jumphosts.
+
+A collision concerns every entry involved. The other servers get one sync queued, so that each of them shows
+the message and none keeps saying "Synced successfully". The exception is a host key seen for the first
+time: then only the server being connected to is refused, the key is not stored, and the servers that had
+it before keep working. A decommissioned server is compared with the managed ones too: it is not cleaned up
+while it shares its address or host key with a managed server, because that would remove the key files of
+a server that may be the same machine.
 
 ### Hostname verification
 
@@ -338,10 +352,12 @@ GPG-signed if the PHP `gnupg` extension is installed and `[gpg] key_id` is set. 
 ## Checklist
 
 - Serve SKA over HTTPS only, and pass `HTTPS=on` to PHP where you can.
-- Set `session.gc_maxlifetime` in php.ini to at least `session_timeout`.
+- Without Docker: set `session.gc_maxlifetime` in php.ini to at least `session_timeout`.
 - Keep `host_key_reset_restriction = 1` and `host_key_collision_protection = 1`; consider
   `hostname_verification = 3`.
 - Restrict read access to `config/keys-sync`, `config/config.ini` (it contains the database and LDAP bind
-  passwords) and database backups.
+  passwords) and database backups. Only `keys-sync` should be able to read the private key, not the web
+  server user. The Docker image warns at start when that is not the case, see
+  [Install with Docker](../getting-started/docker.md#the-warning-at-start).
 - Make sure `report_address` reaches someone who reads it, and that syslog messages are kept.
 - Use your directory's lockout policy; SKA's attempt limit is per browser session.

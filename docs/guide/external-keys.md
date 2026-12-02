@@ -170,27 +170,30 @@ New keys tab, or rely on the monitoring warning below.
 
 Problems found during a scan are stored per server and shown in two places:
 
-- on the server page, as a red box "Failed to supervise external keys on this server",
+- on the server page, as a red box "External key supervision reported a problem on this server",
 - on the Public keys page, at the bottom of the New keys tab, under "Errors while scanning for new keys".
 
-Both places show only servers whose key management is SSH Key Authority. The errors are replaced on every
-run and disappear after a run without errors. Typical messages:
+The server list marks such a server with a warning sign next to its sync status. Both places show only
+servers whose key management is SSH Key Authority. The errors are replaced on every run and disappear after
+a run without errors. Typical messages:
 
 | Message | Cause |
 | --- | --- |
-| `Exception while reading keys of <host>: ...` | connection failed, or `sshd_config`, a file in `sshd_config.d/` or `/etc/passwd` could not be read |
-| `Could not read <file>: Permission denied` | `keys-sync` cannot enter the home directory or read the key file |
+| `Not scanned: <reason>` | nothing on the server was looked at: the connection failed (the reason is the one the sync shows as status), or `sshd_config`, a file in `sshd_config.d/` or `/etc/passwd` could not be read |
+| `Not scanned: the keys-sync user is not allowed to read /etc/ssh/sshd_config, ...` | without that file the scan cannot tell whether sshd honours `~/.ssh/authorized_keys`; give `keys-sync` read access to it or set the key scan of the server to off |
+| `Cannot read ~/.ssh/authorized_keys of <n> accounts (<reason>), keys in there are not supervised: <names>` | `keys-sync` cannot enter the home directories or read the key files of these accounts |
 | `The file <file> is not writable for the keys-sync user. ...` | `keys-sync` can read the file but not write it, so denied keys cannot be removed from it |
 | `Line <n> in <file> has an invalid format.` | the line is not a key line the scan understands |
+| `Line <n> in <file> has a key of type <type>, which is not supported: the key is not supervised.` | the name of the key type is longer than 64 characters, which no key type of OpenSSH is |
 | `Removing 'denied' keys from <file> failed: ...` | writing the cleaned file failed |
 | `Could not save status info in <file>: ...` | the status file could not be written |
 
-The line number in "invalid format" messages does not count lines removed in the same run, so it can be
-too low when a denied key was removed above it.
+Keys that were known on a server stay listed while that server cannot be scanned; they are only dropped
+after a scan that no longer finds them.
 
-The parser only accepts key types beginning with `ssh-` or `ecdsa-`. Lines with other types, such as the
-security key types `sk-ssh-ed25519@openssh.com` and `sk-ecdsa-sha2-nistp256@openssh.com`, are reported as
-invalid and are not listed as external keys, so they cannot be denied or removed through SKA.
+Key lines may be separated by blanks or tabs and may end in CRLF. The security key
+types `sk-ssh-ed25519@openssh.com` and `sk-ecdsa-sha2-nistp256@openssh.com` are supervised like any other
+key.
 
 ## Status file and monitoring
 

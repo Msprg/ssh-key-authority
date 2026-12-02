@@ -233,8 +233,9 @@ requests another one. A failed sync is retried after 30 minutes.
 ### What the sync checks before writing
 
 1. **IP address**: SKA resolves the hostname. If another managed server has the same IP address, port and jump
-   hosts, both are refused with "Multiple hosts with same IP address".
-2. **Host key**: on the first connection SKA stores the host key the server presents. Later connections must
+   hosts, both are refused with "Multiple hosts with same IP address: ...", naming the other one.
+2. **Host key**: SKA accepts the host key that a new server presents and stores it once the login (3) and
+   the collision check (4) have passed. Later connections must
    present the same key, or the sync fails with "SSH host key verification failed". The first key is trusted
    as it comes, so add servers over a network you trust.
 3. **Login** as `keys-sync` with `config/keys-sync`. If the key is not accepted: "SSH authentication failed".
@@ -287,6 +288,8 @@ How it works and what it needs:
 When the sync daemon or `sync.php --all` / `--host` syncs servers, each server's sync runs in a child process
 under `/usr/bin/timeout` (60 seconds) on the SKA host, not on the target. `[general] timeout_util` must match
 the installed variant: `BusyBox` (Alpine) makes SKA call `timeout -t 60`; any other value, such as
-`GNU coreutils` (Debian, Ubuntu and most others), calls `timeout 60s`. See [Configuration reference](../reference/configuration.md#general). Generating and
+`GNU coreutils` (Debian, Ubuntu and most others), calls `timeout --preserve-status -k 240s 60s`: a sync
+that is connected is not stopped after 60 seconds, but is killed if it has still not ended 240 seconds
+later. See [Configuration reference](../reference/configuration.md#general). Generating and
 installing the sync key pair is covered in [Install with Docker](docker.md) and
 [Install without Docker](bare-metal.md).

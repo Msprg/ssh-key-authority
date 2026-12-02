@@ -51,15 +51,33 @@ database does not treat those as duplicates of each other, so several of them ca
 `--systemd` it must be started as root with `--user`, forks, drops to that user, and logs to
 `/var/log/keys/sync.log`.
 
-In a loop, pausing one second between rounds, it reads the requests that are not yet being processed and whose execution time is empty or
+In a loop it reads the requests that are not yet being processed and whose execution time is empty or
 has passed. For each one it marks the request as in progress and starts `scripts/sync.php --id <server>`
-(with `--user <account>` for an account request), up to about 20 processes at a time. Each process runs under
+(with `--user <account>` for an account request), up to 20 processes at a time. Each process runs under
 `timeout` with a limit of 60 seconds; set `timeout_util` in `[general]` to match the `timeout` command of the
 host (see the [Configuration reference](../reference/configuration.md#general)).
+
+- The daemon does not wait for the syncs it started. It looks at each of them in passing and reads the
+  requests again after a quarter of a second while syncs are running, after one second otherwise, so a new
+  request is started within about a second even while a slow sync is still going.
+- One sync runs per server at a time. A request for a server that is being synced stays pending until that
+  sync has ended.
+- If several requests of one server are pending, they are merged into one sync of the whole server.
+- A second request for the whole server is not stored while one is already waiting. A request that is being
+  run, or a retry scheduled for later, does not count as waiting.
+- At start the daemon releases the requests that a previous run left "in progress", so that they are run
+  again.
+- Every 10 seconds it writes a sign of life to the table `sync_daemon`. When that is older than two minutes,
+  the Servers list and the server pages say that the daemon is not running.
 
 When a process ends, the daemon deletes the request. If the process exited with a non-zero status, the
 daemon sets the server's status to failure with the message "Internal error during sync" and schedules a
 retry.
+
+A sync that has not connected within 60 seconds stops itself with "SSH connection timed out". Once
+connected, the sync ignores the `SIGTERM` of the timeout, so that a key directory is not left half written.
+With GNU `timeout`, a sync that has still not ended 240 seconds after that is killed, which is reported as
+"Internal error during sync" and retried.
 
 ## Running a sync by hand
 
@@ -106,16 +124,23 @@ The sync connects with phpseclib as `keys-sync`, authenticating with `config/key
 logging in it checks, in this order:
 
 1. **IP address.** The hostname is resolved and the address stored. If another managed server has the same
-   address, port and jumphosts, the sync stops with "Multiple hosts with same IP address".
-2. **Host key.** On the first connection the server's host key is stored (trust on first use). Later
+   address, port and jumphosts, the sync stops with "Multiple hosts with same IP address: ...", naming the
+   other servers.
+2. **Host key.** A server without a stored host key is accepted with the key it presents (trust on first
+   use); the key is stored after the login and the collision check below. Later
    connections fail with "SSH host key verification failed" if the key differs. After a legitimate change,
    an administrator (or a server leader, if `host_key_reset_restriction = 0`) resets the stored key, which
    queues a sync that stores the new one.
 3. **Host key collision.** If another managed server has the same host key, the sync stops with "Multiple
-   hosts with same host key.", unless `host_key_collision_protection = 0`.
+   hosts with same host key: ...", naming the other servers, unless `host_key_collision_protection = 0`.
 4. **Hostname verification**, if `hostname_verification` in `[security]` is 1 or higher: the server must
    confirm its hostname in SKA through `hostname -f` or `/var/local/keys-sync/.hostnames`, depending on the
    level. A mismatch stops the sync with "Hostname check failed (allowed: ...)".
+
+When check 1 or 3 refuses a server, the other servers involved get one sync queued, so that they show the
+same message (not when the host key was seen for the first time: then only this server is refused and the
+key is not stored). A decommissioned server goes through the same checks against the managed servers and is not
+cleaned up while it shares its address or host key with one of them.
 
 The levels and the other settings are described in the
 [Configuration reference](../reference/configuration.md#security).
@@ -139,8 +164,8 @@ For a server whose keys SKA manages, one sync goes through these steps:
 1. Build the content of every key file in memory (see [What a key file contains](#what-a-key-file-contains)).
 2. Connect and run the checks above.
 3. List `/var/local/keys-sync/*` with `sha1sum` to learn which files exist and what they contain.
-4. For each key file: if the checksum matches, log "No changes required"; otherwise write the file over SFTP
-   and `chown` it to `keys-sync`.
+4. For each key file: if the checksum matches, the file is not rewritten and the sync logs
+   `No changes required for <account>`; otherwise write the file over SFTP and `chown` it to `keys-sync`.
 5. On a full sync (not `--user`), delete every listed file that SKA did not generate, except `keys-sync` and
    `.hostnames`.
 6. Read `/etc/uuid` if it exists and store it as the server's inventory UUID.
@@ -257,23 +282,31 @@ nothing until the shell setup on the server uses it.
 | --- | --- |
 | Everything written and cleaned up | "Synced successfully" |
 | Connection or one of the checks failed | The reason, for example "SSH host key verification failed" |
-| The connection attempt hung until the 60-second limit | "SSH connection timed out"; when run by the daemon this may be followed by "Internal error during sync" |
+| The connection attempt hung until the 60-second limit | "SSH connection timed out" |
+| A connected sync had not ended 240 seconds after the 60-second limit and was killed, or the sync process failed otherwise | "Internal error during sync" (set by the daemon) |
 | Some files could not be written, removed or (with `manual LDAP`) looked up | "N accounts failed to sync" |
 | Some stale files could not be removed | "Failed to clean up N files" |
 
-On any failure the sync deletes the server's pending requests and schedules one full sync 30 minutes later.
-A new change in the meantime queues an immediate request as usual. If the connection fails, every managed
+On any failure the sync deletes the request that was being run and an earlier scheduled retry, and
+schedules one full sync 30 minutes later. A request that is still waiting stays and runs next, and
+a new change in the meantime queues an immediate request as usual. If the connection fails, every managed
 account of the server is marked as failed; if single files fail, only those accounts are.
+
+A sync of a single account (`--user`) leaves the status of the whole server alone unless it fails: it says
+nothing about the other accounts, so it never sets "Synced successfully".
 
 The `sync warning` status still exists in the database and the UI, but the current sync never sets it.
 
 Once connected, the sync ignores `SIGTERM` so that the timeout cannot leave a half-written directory; stopping
-it needs `SIGINT` or `SIGKILL`.
+it needs `SIGINT` or `SIGKILL`. Under the daemon and under `sync.php --all` or `--host`, GNU `timeout` sends
+that `SIGKILL` itself 240 seconds after the `SIGTERM`.
 
 ## Where the status shows up
 
 - The server page shows the last sync message, or "Pending" with a spinner while a request is due, and
-  refreshes itself until the sync has finished. **Explain** links to the help on sync errors.
+  refreshes itself until the sync has finished. **Explain** opens an explanation of the message in place
+  (what happened for this server, what to check or do), with a link to the list of all messages on the
+  help page. The address and the jumphosts are only named to administrators and leaders of the server.
 - The server list shows each server's status, and the home page and user pages show it for the servers
   that person leads. Each account on the server page shows "Synced", "Failed", "Not synced", "Requested" or
   "Pending".
