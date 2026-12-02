@@ -17,6 +17,16 @@
 ##
 ?>
 <h1><span class="glyphicon glyphicon-hdd" title="Server"></span> <?php out($this->get('server')->hostname)?><?php if($this->get('server')->key_management == 'decommissioned') out(' <span class="label label-default">Inactive</span>', ESC_NONE) ?></h1>
+<?php if($this->get('server')->key_management == 'keys' || $this->get('server')->key_management == 'decommissioned') { ?>
+<?php if(!is_null(SyncDaemonStatus::warning())) { ?>
+<div class="alert alert-danger sync-daemon-warning">
+	<p><strong><?php out(SyncDaemonStatus::warning())?></strong></p>
+	<?php if($this->get('active_user') && $this->get('active_user')->admin) { ?>
+	<p>On the host of SSH Key Authority, check the service that runs <code>scripts/syncd.php</code>: <code>supervisorctl status keys-syncd</code> in the Docker image, <code>systemctl status keys-sync</code> otherwise.</p>
+	<?php } ?>
+</div>
+<?php } ?>
+<?php } ?>
 <?php if($this->get('server')->key_management == 'keys') { ?>
 <form method="post" action="<?php outurl($this->data->relative_request_url)?>">
 	<?php out($this->get('active_user')->get_csrf_field(), ESC_NONE) ?>
@@ -28,50 +38,59 @@
 		<dt>Sync status:</dt>
 		<dd id="server_sync_status"
 		<?php if(count($this->get('sync_requests')) == 0) { ?>
-		<?php if(is_null($this->get('last_sync'))) { ?>
-		data-class="warning" data-message="Not synced yet"
-		<?php } else { ?>
-		data-class="<?php out($this->get('sync_class'))?>" data-message="<?php out(json_decode($this->get('last_sync')->details)->value) ?>"
-		<?php } ?>
+		data-class="<?php out($this->get('sync_class'))?>" data-message="<?php out($this->get('sync_message'))?>" data-date="<?php out($this->get('sync_date'))?>"
+		data-explanation="<?php out(json_encode($this->get('sync_explanation')))?>"
 		<?php } ?>
 		>
 			<span></span>
+			<small class="text-muted sync-status-date"></small>
 			<div class="spinner"></div>
-			<a href="<?php outurl('/help')?>" class="btn btn-info btn-xs hidden">Explain</a>
+			<button type="button" class="btn btn-info btn-xs hidden sync-explain" aria-expanded="false" aria-controls="server_sync_explanation">Explain</button>
 			<button name="sync" value="1" type="submit" class="btn btn-default btn-xs invisible">Sync now</button>
 		</dd>
 	</dl>
 </form>
-<?php if($this->get('server')->ip_address && count($this->get('matching_servers_by_ip')) > 1) { ?>
+<div id="server_sync_explanation" class="alert alert-info sync-explanation hidden">
+	<p class="sync-explanation-meaning"></p>
+	<ul class="sync-explanation-steps"></ul>
+	<p class="small"><a href="<?php outurl('/help#sync_error')?>">All sync messages are listed on the help page.</a></p>
+</div>
+<?php } ?>
+<?php if(count($this->get('matching_servers_by_ip')) > 0) { ?>
 <div class="alert alert-danger">
 	<p>The hostname <?php out($this->get('server')->hostname)?> resolves to the same IP address as the following:</p>
 	<ul>
 		<?php foreach($this->get('matching_servers_by_ip') as $matched_server) { ?>
-		<?php if($matched_server->hostname != $this->get('server')->hostname) { ?>
 		<li><a href="<?php outurl('/servers/'.urlencode($matched_server->hostname))?>" class="server alert-link"><?php out($matched_server->hostname)?></a></li>
 		<?php } ?>
-		<?php } ?>
 	</ul>
+	<?php if($this->get('server')->key_management == 'decommissioned') { ?>
+	<p>SSH Key Authority will not remove the keys from this decommissioned server while a server it still manages has the same address: it would be removing the keys of that server.</p>
+	<?php } else { ?>
+	<p>SSH Key Authority refuses to sync to any of these servers until only one entry remains for this address. If they are the same machine registered more than once, remove the extra entries.</p>
+	<?php } ?>
 </div>
 <?php } ?>
-<?php if($this->get('server')->host_key && count($this->get('matching_servers_by_host_key')) > 1) { ?>
+<?php if(count($this->get('matching_servers_by_host_key')) > 0) { ?>
 <div class="alert alert-danger">
 	<p>The server has the same SSH host key as the following:</p>
 	<ul>
 		<?php foreach($this->get('matching_servers_by_host_key') as $matched_server) { ?>
-		<?php if($matched_server->hostname != $this->get('server')->hostname) { ?>
 		<li><a href="<?php outurl('/servers/'.urlencode($matched_server->hostname))?>" class="server alert-link"><?php out($matched_server->hostname)?></a></li>
 		<?php } ?>
-		<?php } ?>
 	</ul>
+	<?php if($this->get('server')->key_management == 'decommissioned') { ?>
+	<p>SSH Key Authority will not remove the keys from this decommissioned server while a server it still manages has the same host key: it could be the same machine.</p>
+	<?php } else { ?>
+	<p>SSH Key Authority refuses to sync to any of these servers until their host keys differ or the host key collision protection is switched off. Cloned machines share their host keys until they are regenerated.</p>
+	<?php } ?>
 </div>
 <?php } ?>
-<?php if ($this->get('server')->key_supervision_error !== null) { ?>
+<?php if($this->get('server')->key_management == 'keys' && $this->get('server')->key_supervision_error !== null) { ?>
 <div class="alert alert-danger">
-	<p>Failed to supervise external keys on this server:</p>
+	<p>External key supervision reported a problem on this server:</p>
 	<pre><?php out($this->get('server')->key_supervision_error) ?></pre>
 </div>
-<?php } ?>
 <?php } ?>
 <?php if($this->get('admin') || $this->get('server_admin')) { ?>
 <ul class="nav nav-tabs">

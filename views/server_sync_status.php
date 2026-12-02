@@ -22,6 +22,7 @@ try {
 	die;
 }
 $page = new PageSection('server_sync_status_json');
+$page->set('server', $server);
 $page->set('sync_status', $server->sync_status);
 $page->set('last_sync', $server->get_last_sync_event());
 $page->set('pending', count($server->list_sync_requests()) > 0);

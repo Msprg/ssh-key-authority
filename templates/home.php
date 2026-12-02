@@ -118,20 +118,28 @@
 		<tbody>
 			<?php
 			foreach($this->get('admined_servers') as $server) {
-				if($server->key_management != 'keys') {
-					$class = '';
-				} else {
+				// Only a server that is synced has a status. For any other server the text is left over from
+				// the time it was still synced.
+				$class = '';
+				$sync_details = '';
+				$sync_date = null;
+				if($server->key_management == 'keys') {
 					switch($server->sync_status) {
-					case 'not synced yet': $class = 'warning'; break;
 					case 'sync failure':   $class = 'danger';  break;
 					case 'sync success':   $class = 'success'; break;
 					case 'sync warning':   $class = 'warning'; break;
+					case 'not synced yet':
+					default:               $class = 'warning'; break;
 					}
-				}
-				if($last_sync = $server->get_last_sync_event()) {
-					$sync_details = json_decode($last_sync->details)->value;
-				} else {
 					$sync_details = ucfirst($server->sync_status);
+					if($last_sync = $server->get_last_sync_event()) {
+						$last_sync_details = json_decode($last_sync->details);
+						if(isset($last_sync_details->value)) {
+							$sync_details = $last_sync_details->value;
+							// The text is only written when it changes, so this is how long it has been standing
+							$sync_date = $last_sync->date;
+						}
+					}
 				}
 			?>
 			<tr>
@@ -159,21 +167,31 @@
 				</td>
 				<td>
 					<?php
-					$admins = explode(',', $server->admins);
-					$admin_list = '';
-					foreach($admins as $admin) {
-						$type = substr($admin, 0, 1);
-						$name = substr($admin, 2);
-						if($type == 'G') {
-							$admin_list .= '<span class="glyphicon glyphicon-list-alt"></span> ';
+					$leader_list = array();
+					foreach(ServerDirectory::parse_admins($server->admins) as $leader) {
+						$item = '';
+						if($leader->type == 'group') {
+							$item .= '<span class="glyphicon glyphicon-list-alt"></span> ';
 						}
-						$admin_list .= hesc($name).', ';
+						if($leader->active) {
+							$item .= hesc($leader->name);
+						} else {
+							$item .= '<s class="text-muted" title="Inactive user">'.hesc($leader->name).'</s> <span class="text-muted">(inactive)</span>';
+						}
+						$leader_list[] = $item;
 					}
-					$admin_list = substr($admin_list, 0, -2);
-					out($admin_list, ESC_NONE);
+					out(implode(', ', $leader_list), ESC_NONE);
 					?>
 				</td>
-				<td rowspan="2" class="<?php out($class)?>"><?php out($sync_details) ?></td>
+				<td rowspan="2" class="<?php out($class)?>">
+					<?php out($sync_details) ?>
+					<?php if(!is_null($sync_date)) { ?>
+					<br><small class="text-muted nowrap">since <?php out($sync_date)?></small>
+					<?php } ?>
+					<?php if($server->key_management == 'keys' && !is_null($server->key_supervision_error)) { ?>
+					<br><a href="<?php outurl('/servers/'.urlencode($server->hostname)) ?>" class="supervision-warning"><span class="glyphicon glyphicon-warning-sign"></span> <small>External key supervision reported a problem</small></a>
+					<?php } ?>
+				</td>
 			</tr>
 			<tr>
 				<td colspan="2" class="indented">

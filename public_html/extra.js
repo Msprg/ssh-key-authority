@@ -265,67 +265,140 @@ $(function() {
 $(function() {
 	var status_div = $('#server_sync_status');
 	status_div.each(function() {
+		// "Explain" opens what the server says about its own status message, in place
+		var explanation_div = $('#server_sync_explanation');
+		var explain_button = $('button.sync-explain', status_div);
+		explain_button.on('click', function() {
+			var open = explanation_div.hasClass('hidden');
+			explanation_div.toggleClass('hidden', !open);
+			explain_button.attr('aria-expanded', open ? 'true' : 'false');
+		});
+		var timeout = 1000;
+		var max_timeout = 10000;
+		// A request that fails is repeated a few times before giving up, as a web server restart takes a moment
+		var failures = 0;
+		var max_failures = 5;
+		var poll = false;
 		if(status_div.data('class')) {
-			update_server_sync_status(status_div.data('class'), status_div.data('message'));
-			$('span.server_account_sync_status').each(function() {
-				update_server_account_sync_status(this.id, $(this).data('class'), $(this).data('message'));
-			});
+			update_server_sync_status(status_div.data('class'), status_div.data('message'), status_div.data('date'), status_div.data('explanation'));
 		} else {
 			$('span', status_div).addClass('text-warning');
 			$('span', status_div).text('Pending');
-			$('span.server_account_sync_status').addClass('text-warning');
-			$('span.server_account_sync_status').text('Pending');
-			var timeout = 1000;
-			var max_timeout = 10000;
-			get_server_sync_status();
+			poll = true;
 		}
+		$('span.server_account_sync_status').each(function() {
+			if($(this).data('class')) {
+				update_server_account_sync_status(this.id, $(this).data('class'), $(this).data('message'));
+			} else {
+				// An account can have a sync of its own waiting while none is queued for the whole server
+				update_server_account_sync_status(this.id, 'warning', 'Pending');
+				$(this).data('pending', true);
+				poll = true;
+			}
+		});
+		if(poll) get_server_sync_status();
 		function get_server_sync_status() {
 			var xhr = $.ajax({
 				url: window.location.pathname + '/sync_status',
 				dataType: 'json'
 			});
 			xhr.done(function(status) {
-				if(status.pending) {
-					timeout = Math.min(timeout * 1.5, max_timeout);
-					setTimeout(get_server_sync_status, timeout);
-				} else {
-					var classname;
-					if(status.sync_status == 'sync success') classname = 'success';
-					if(status.sync_status == 'sync failure') classname = 'danger';
-					if(status.sync_status == 'sync warning') classname = 'warning';
-					update_server_sync_status(classname, status.last_sync.details);
+				if(!status || typeof status != 'object') {
+					sync_status_unavailable();
+					return;
 				}
-				$.each(status.accounts, function(index, item) {
-					if(!item.pending) {
-						var classname;
-						var message;
+				failures = 0;
+				var pending = !!status.pending;
+				if(status.pending && status.daemon_warning) {
+					// Nothing will come of waiting; say so instead of showing a spinner for ever. The page
+					// keeps asking, so the status appears by itself once the daemon is back.
+					$('span', status_div).removeClass('text-success text-warning text-muted').addClass('text-danger').text('Pending, but the sync daemon is not running');
+					$('div.spinner', status_div).addClass('hidden');
+				} else if(status.pending) {
+					// Also after the daemon has come back: the notice above must not stay
+					$('span', status_div).removeClass('text-success text-danger text-muted').addClass('text-warning').text('Pending');
+					$('div.spinner', status_div).removeClass('hidden');
+				}
+				if(!status.pending) {
+					update_server_sync_status(sync_status_class(status.sync_status), sync_status_message(status), status.last_sync ? status.last_sync.date : null, status.explanation);
+				}
+				$.each(status.accounts || [], function(index, item) {
+					if(item.pending) {
+						pending = true;
+					} else {
+						var classname = 'warning';
+						var message = 'Not synced';
 						if(item.sync_status == 'proposed') { classname = 'info'; message = 'Requested'; }
 						if(item.sync_status == 'sync success') { classname = 'success'; message = 'Synced'; }
 						if(item.sync_status == 'sync failure') { classname = 'danger'; message = 'Failed'; }
-						if(item.sync_status == 'sync warning') { classname = 'warning'; message = 'Not synced'; }
 						update_server_account_sync_status('server_account_sync_status_' + item.name, classname, message);
 					}
 				});
+				if(pending) {
+					timeout = Math.min(timeout * 1.5, max_timeout);
+					setTimeout(get_server_sync_status, timeout);
+				}
+			});
+			xhr.fail(function(xhr, text_status) {
+				failures++;
+				// An answer that is not JSON is the login page of an expired session or an error page.
+				// Asking again would not change it.
+				if(text_status == 'parsererror' || failures > max_failures) {
+					sync_status_unavailable();
+				} else {
+					timeout = Math.min(timeout * 1.5, max_timeout);
+					setTimeout(get_server_sync_status, timeout);
+				}
 			});
 		}
-		function update_server_sync_status(classname, message) {
-			$('span', status_div).removeClass('text-success text-warning text-danger');
+		function sync_status_class(sync_status) {
+			if(sync_status == 'sync success') return 'success';
+			if(sync_status == 'sync failure') return 'danger';
+			// 'sync warning', 'not synced yet' and anything this script does not know
+			return 'warning';
+		}
+		function sync_status_message(status) {
+			if(status.last_sync && status.last_sync.details) return status.last_sync.details;
+			if(status.message) return status.message;
+			return 'Not synced yet';
+		}
+		function sync_status_unavailable() {
+			update_server_sync_status('muted', 'Could not get the sync status', null, null);
+			$('span.server_account_sync_status').each(function() {
+				if($(this).data('pending')) {
+					$(this).removeClass('text-success text-warning text-danger text-info').addClass('text-muted').text('Unknown');
+				}
+			});
+		}
+		function update_server_sync_status(classname, message, date, explanation) {
+			$('span', status_div).removeClass('text-success text-warning text-danger text-muted');
 			$('span', status_div).addClass('text-' + classname);
 			$('span', status_div).text(message);
-			if(classname == 'success') {
-				$('a', status_div).addClass('hidden');
+			// The text is stored when it changes, so its date tells how long it has been standing
+			$('small.sync-status-date', status_div).text(date ? '(since ' + date + ')' : '');
+			if(explanation && typeof explanation == 'object' && explanation.meaning) {
+				// Filled in as text: the message can contain what a target server sent
+				$('.sync-explanation-meaning', explanation_div).text(explanation.meaning);
+				var steps = $('.sync-explanation-steps', explanation_div).empty();
+				$.each(explanation.steps || [], function(index, step) {
+					steps.append($('<li>').text(step));
+				});
+				explain_button.removeClass('hidden');
 			} else {
-				$('a', status_div).removeClass('hidden');
-				if(classname == 'warning') $('a', status_div).prop('href', '/help#sync_warning');
-				if(classname == 'danger') $('a', status_div).prop('href', '/help#sync_error');
+				// Nothing to explain (any more): a successful sync, or no status at all
+				explain_button.addClass('hidden').attr('aria-expanded', 'false');
+				explanation_div.addClass('hidden');
 			}
 			$('div.spinner', status_div).remove();
 			$('button[name=sync]', status_div).removeClass('invisible');
 		}
 		function update_server_account_sync_status(id, classname, message) {
-			$('#' + id).removeClass('text-success text-warning text-danger');
-			$('#' + id).addClass('text-' + classname);
-			$('#' + id).text(message);
+			// Not a selector: an account name may contain '.' and other characters that mean something there
+			var cell = $(document.getElementById(id));
+			cell.removeClass('text-success text-warning text-danger text-info text-muted');
+			cell.addClass('text-' + classname);
+			cell.text(message);
+			if(message != 'Pending') cell.removeData('pending');
 		}
 	});
 });
@@ -334,13 +407,15 @@ $(function() {
 $(function() {
 	var status_div = $('#server_account_sync_status');
 	status_div.each(function() {
+		var timeout = 1000;
+		var max_timeout = 10000;
+		var failures = 0;
+		var max_failures = 5;
 		if(status_div.data('class')) {
 			update_server_account_sync_status(status_div.data('class'), status_div.data('message'));
 		} else {
 			$('span', status_div).addClass('text-warning');
 			$('span', status_div).text('Pending');
-			var timeout = 1000;
-			var max_timeout = 10000;
 			get_server_account_sync_status();
 		}
 		function get_server_account_sync_status() {
@@ -349,21 +424,36 @@ $(function() {
 				dataType: 'json'
 			});
 			xhr.done(function(status) {
-				console.debug(status);
+				if(!status || typeof status != 'object') {
+					update_server_account_sync_status('muted', 'Could not get the sync status');
+					return;
+				}
+				failures = 0;
 				if(status.pending) {
 					timeout = Math.min(timeout * 1.5, max_timeout);
 					setTimeout(get_server_account_sync_status, timeout);
 				} else {
-					var classname;
+					var classname = 'warning';
+					var message = 'Not synced';
+					if(status.sync_status == 'proposed') { classname = 'info'; message = 'Requested'; }
 					if(status.sync_status == 'sync success') { classname = 'success'; message = 'Synced'; }
 					if(status.sync_status == 'sync failure') { classname = 'danger'; message = 'Failed'; }
-					if(status.sync_status == 'sync warning') { classname = 'warning'; message = 'Not synced'; }
 					update_server_account_sync_status(classname, message);
+				}
+			});
+			xhr.fail(function(xhr, text_status) {
+				failures++;
+				// As for the server: an answer that is not JSON will not get better by asking again
+				if(text_status == 'parsererror' || failures > max_failures) {
+					update_server_account_sync_status('muted', 'Could not get the sync status');
+				} else {
+					timeout = Math.min(timeout * 1.5, max_timeout);
+					setTimeout(get_server_account_sync_status, timeout);
 				}
 			});
 		}
 		function update_server_account_sync_status(classname, message) {
-			$('span', status_div).removeClass('text-success text-warning text-danger');
+			$('span', status_div).removeClass('text-success text-warning text-danger text-info text-muted');
 			$('span', status_div).addClass('text-' + classname);
 			$('span', status_div).text(message);
 			$('div.spinner', status_div).remove();

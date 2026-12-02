@@ -134,35 +134,70 @@ $security_config = $this->get('security_config');
 		</div>
 		<div id="sync_error" class="panel-collapse collapse">
 			<div class="panel-body">
+				<p>On the page of a server, the "Explain" button next to the sync status explains the message for that server: what happened and what to check or do.</p>
 				<dl class="spaced">
-					<dt>SSH connection failed</dt>
-					<dd>SSH key authority was unable to establish an SSH connection to your server.  This could indicate that the server is offline or otherwise unreachable, or that the SSH server is not running.</dd>
+					<dt>SSH connection failed: <em>reason</em></dt>
+					<dd>
+						SSH key authority was unable to establish an SSH connection to your server. The reason is one of the following:
+						<dl class="spaced">
+							<dt>connection timed out</dt>
+							<dd>Nothing answered on the address and port of the server in time. The server is switched off, or a firewall between SSH Key Authority and the server drops the connection.</dd>
+							<dt>host name does not resolve</dt>
+							<dd>The host name of the server was not found in DNS. Check the spelling of the name and whether the DNS record still exists.</dd>
+							<dt>connection refused</dt>
+							<dd>The server is reachable but nothing is listening on the SSH port. The SSH server is not running, or the port number in the settings of the server is wrong.</dd>
+							<dt>host unreachable</dt>
+							<dd>There is no network route to the address of the server. The server or its network is down, or it can only be reached through a jumphost that is not configured.</dd>
+							<dt>no common algorithms</dt>
+							<dd>The SSH server answered, but it and SSH Key Authority do not support any key exchange, host key or encryption algorithm in common. This is typical for a very old SSH server or one with a strongly restricted configuration.</dd>
+							<dt>no SSH server answered</dt>
+							<dd>Something accepted the connection, but it did not answer like an SSH server. The port number may belong to another service.</dd>
+						</dl>
+						Without a reason, the connection failed in a way that SSH Key Authority could not classify. The details are in the error log of the sync on the SSH Key Authority host.
+					</dd>
+					<dt>SSH connection timed out</dt>
+					<dd>The connection attempt to your server did not finish within 60 seconds and was stopped. This happens with a server that accepts the connection but answers very slowly. It is tried again automatically.</dd>
+					<dt>SSH connection failed during login</dt>
+					<dd>The connection was established, but it broke off while SSH Key Authority was logging in. Check the log of the SSH server on your server.</dd>
+					<dt>Could not read the private sync key</dt>
+					<dd>SSH Key Authority could not load its own private key. This is a problem with the installation of SSH Key Authority and not with your server; it affects all servers.</dd>
 					<dt>SSH host key verification failed</dt>
 					<dd>SSH key authority was able to open an SSH connection to your server, but the host key no longer matches the one that is on record for your server.  If this is expected (eg. your server has been migrated to a new host), you can reset the host key on the "Settings" page of your server. Press the "Clear" button for the host key fingerprint and then "Save changes".</dd>
 					<?php if(!isset($security_config['host_key_collision_protection']) || $security_config['host_key_collision_protection'] == 1) { ?>
-					<dt>SSH host key collision</dt>
-					<dd>Your server has the same SSH host key as another server. This should be corrected by regenerating the SSH host keys on one or both of the affected servers.</dd>
+					<dt>Multiple hosts with same host key: <em>names</em></dt>
+					<dd>
+						Your server has the same SSH host key as the named servers, so SSH Key Authority cannot tell them apart and refuses to sync to any of them.
+						<ul>
+							<li>If they are different machines, they were most likely cloned from one another: regenerate the SSH host keys on all but one of them, then clear the host key on the "Settings" page of each changed server. If the machines have to share their host keys, an administrator of SSH Key Authority can switch the protection off (<code>host_key_collision_protection</code>).</li>
+							<li>If they are the same machine registered more than once, remove the extra entries.</li>
+						</ul>
+					</dd>
 					<?php } ?>
 					<dt>Could not receive host key from target server</dt>
 					<dd>The TCP connection was successful, but for some unknown reason the target server host keys could not be received.</dd>
 					<dt>The tunnel connection via jumphost(s) failed</dt>
 					<dd>Somewhere on the tunnel over the configured jumphost(s) there was an error, so SKA was not able to connect to the target server.</dd>
 					<dt>SSH authentication failed</dt>
-					<dd>Although SSH key authority was able to connect to your server via SSH, it failed to log in.  See the guides for setting up <a data-toggle="collapse" data-parent="#help" href="#sync_setup">full account syncing</a> or <a data-toggle="collapse" data-parent="#help" href="#legacy_sync_setup">legacy root account syncing</a>.</dd>
-					<dt>SFTP subsystem failed</dt>
-					<dd>SSH key authority currently relies on SFTP in order to determine if an account's key file needs updating or not.  We are hoping to remove this dependency at some point, but for now your server needs to support SFTP (which openssh does by default) for key synchronization to work.</dd>
+					<dd>Although SSH key authority was able to connect to your server via SSH, it failed to log in.  See the guide for setting up <a data-toggle="collapse" data-parent="#help" href="#sync_setup">full account syncing</a>.</dd>
 					<dt><em>x</em> account(s) failed to sync</dt>
 					<dt>Failed to clean up <em>x</em> file(s)</dt>
 					<dd>
-						SSH key authority could not write to at least one of the files in <code>/var/local/keys-sync</code> (or <code>/root/.ssh/authorized_keys2</code> for legacy sync).  This is typically caused by one of 3 possibilities:
+						SSH key authority could not write to at least one of the files in <code>/var/local/keys-sync</code>.  This is typically caused by one of 3 possibilities:
 						<ul>
 							<li>Issues with file ownership - this directory and all files in it must be owned by the keys-sync user</li>
 							<li>Read-only filesystem</li>
 							<li>Disk full</li>
 						</ul>
 					</dd>
-					<dt>Multiple hosts with same IP address</dt>
-					<dd>At least one other host managed by SSH Key Authority resolves to the same IP address as your server.  SSH Key Authority will refuse to sync to either server until this is resolved.</dd>
+					<dt>Multiple hosts with same IP address: <em>names</em></dt>
+					<dd>The named servers resolve to the same IP address as your server and are reached on the same port (and through the same jumphosts). SSH Key Authority refuses to sync to any of them until only one entry remains. Usually this is the same machine registered more than once: remove the extra entries. A decommissioned server that shares its address with a managed server is not cleaned up either, since that would remove the keys of the managed server.</dd>
+					<dt>Failed to connect during decommission: <em>reason</em></dt>
+					<dt>SSH connection timed out during decommission</dt>
+					<dt>Cannot access key directory during decommission</dt>
+					<dt>Failed to remove <em>x</em> key file(s) during decommission</dt>
+					<dd>Your server is decommissioned, and SSH Key Authority could not remove its key files from <code>/var/local/keys-sync</code>, so the keys in them keep working. The first two messages mean that no connection to the server was established; the <em>reason</em> is one of the other messages in this list. The last two mean that the directory could not be read or that files in it could not be removed: check that the directory and every file in it belong to the keys-sync user, or remove the key files by hand. The clean-up is tried again automatically.</dd>
+					<dt>Internal error during sync</dt>
+					<dd>The sync of your server ended without reporting a result, because of an unexpected error or because it was stopped for taking too long. It is tried again automatically. If the message stays, the cause is in the sync log on the SSH Key Authority host.</dd>
 					<?php if(isset($security_config['hostname_verification']) && $security_config['hostname_verification'] >= 3) { ?>
 					<dt>Could not read /var/local/keys-sync/.hostnames</dt>
 					<dd>The <code>/var/local/keys-sync/.hostnames</code> file does not exist on the server or cannot be read. SSH Key Authority uses the contents of this file to verify that it is allowed to sync to your server.</dd>
@@ -178,25 +213,6 @@ $security_config = $this->get('security_config');
 						<?php } ?>
 					</dd>
 					<?php } ?>
-				</dl>
-			</div>
-		</div>
-	</div>
-	<div class="panel panel-default">
-		<div class="panel-heading">
-			<h3 class="panel-title">
-				<a class="w-full" data-toggle="collapse" data-parent="#help" href="#sync_warning">
-					What does this sync warning for my server mean?
-				</a>
-			</h3>
-		</div>
-		<div id="sync_warning" class="panel-collapse collapse">
-			<div class="panel-body">
-				<dl class="spaced">
-					<dt>Key directory does not exist</dt>
-					<dd>Your server has not been set up for <a data-toggle="collapse" data-parent="#help" href="#sync_setup">full account syncing</a>. The <i>root</i> account <strong>is</strong> being synced, but other accounts are not.</dd>
-					<dt>Using legacy sync method</dt>
-					<dd>Your server <strong>has</strong> been set up for <a data-toggle="collapse" data-parent="#help" href="#sync_setup">full account syncing</a> (stage 1), but the authentication on your server has not been switched over to keys control (stage 2). Legacy syncing is still being used, so only the <i>root</i> account sync is taking effect.</dd>
 				</dl>
 			</div>
 		</div>

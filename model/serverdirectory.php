@@ -21,6 +21,37 @@
 */
 class ServerDirectory extends DBDirectory {
 	/**
+	* Separates the leaders in the 'admins' field that list_servers() can include (ASCII unit separator).
+	*/
+	const ADMINS_SEPARATOR = "\x1f";
+
+	/**
+	* Take apart the 'admins' field that list_servers() adds to a server when asked to include 'admins'.
+	* This is for showing the leaders in a list. It says nothing about who may manage the server.
+	* @param string|null $admins value of the field
+	* @return array of objects with the properties type ('user' or 'group'), name (uid or group name)
+	* and active (false for a user that is no longer active)
+	*/
+	public static function parse_admins($admins) {
+		$leaders = array();
+		if(is_null($admins) || $admins === '') return $leaders;
+		foreach(explode(self::ADMINS_SEPARATOR, $admins) as $admin) {
+			if(strlen($admin) < 3 || $admin[1] != ':') continue;
+			$leader = new StdClass;
+			$leader->type = ($admin[0] == 'G' ? 'group' : 'user');
+			$leader->name = substr($admin, 2);
+			$leader->active = ($admin[0] != 'I');
+			$leaders[] = $leader;
+		}
+		usort($leaders, function($a, $b) {
+			// Leaders that can still act come first
+			if($a->active != $b->active) return $a->active ? -1 : 1;
+			return strnatcasecmp($a->name, $b->name);
+		});
+		return $leaders;
+	}
+
+	/**
 	* Create the new server in the database.
 	* @param Server $server object to add
 	* @throws ServerAlreadyExistsException if a server with that hostname already exists
@@ -177,9 +208,13 @@ class ServerDirectory extends DBDirectory {
 				$joins['requests'] = "LEFT JOIN access_request ON access_request.dest_entity_id = server_account.entity_id";
 				break;
 			case 'admins':
-				$fields[] = "GROUP_CONCAT(DISTINCT IF(user.uid IS NULL, CONCAT('G:', group.name), CONCAT('U:', user.uid)) SEPARATOR ',') AS admins";
+				// For display only, read with parse_admins(). A leader that is an inactive user is listed too
+				// (type I): left out, the server would look as if nobody had been assigned to it. The names
+				// are separated by a control character, since a group name may contain a comma.
+				$separator = self::ADMINS_SEPARATOR;
+				$fields[] = "GROUP_CONCAT(DISTINCT IF(user.uid IS NULL, CONCAT('G:', group.name), CONCAT(IF(user.active, 'U:', 'I:'), user.uid)) SEPARATOR '$separator') AS admins";
 				$joins['admins'] = "LEFT JOIN server_admin ON server_admin.server_id = server.id";
-				$joins['adminusers'] = "LEFT JOIN user ON user.entity_id = server_admin.entity_id AND user.active";
+				$joins['adminusers'] = "LEFT JOIN user ON user.entity_id = server_admin.entity_id";
 				$joins['admingroups'] = "LEFT JOIN `group` ON group.entity_id = server_admin.entity_id";
 				break;
 			}

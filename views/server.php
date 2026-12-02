@@ -318,20 +318,29 @@ if(isset($_POST['sync'])) {
 		$content->set('all_users', $all_users);
 		$content->set('last_sync', $server->get_last_sync_event());
 		$content->set('sync_requests', $server->list_sync_requests());
-		$same_ip = [];
-		if ($server->ip_address != "") {
-			$same_ip = $server_dir->list_servers(
-				array(),
-				array(
-					'ip_address' => $server->ip_address,
-					'port' => $server->port,
-					'key_management' => array('keys'),
-					'jumphosts' => $server->jumphosts,
-				)
-			);
+		// The collision boxes say what Server::connect_ssh() will find on the next sync, so they follow its
+		// rules: the other servers managed with keys count (not this one), a decommissioned server is
+		// compared with them as well, and host keys only matter while the protection is switched on.
+		// What is compared here is the address stored at the last connection; the sync resolves the name anew.
+		$collision_filters = array();
+		if($server->key_management == 'keys' || $server->key_management == 'decommissioned') {
+			if($server->ip_address != "" && !is_null($server->port) && !is_null($server->jumphosts)) {
+				$collision_filters['ip'] = array('ip_address' => $server->ip_address, 'port' => $server->port, 'jumphosts' => $server->jumphosts);
+			}
+			$host_key_collision_protection = (!isset($config['security']) || !isset($config['security']['host_key_collision_protection']) || $config['security']['host_key_collision_protection'] == 1);
+			if($server->host_key != "" && $host_key_collision_protection) {
+				$collision_filters['host_key'] = array('host_key' => $server->host_key);
+			}
 		}
-		$content->set('matching_servers_by_ip', $same_ip);
-		$content->set('matching_servers_by_host_key', $server_dir->list_servers(array(), array('host_key' => $server->host_key, 'key_management' => array('keys'))));
+		$colliding_servers = array('ip' => array(), 'host_key' => array());
+		foreach($collision_filters as $kind => $collision_filter) {
+			$collision_filter['key_management'] = array('keys');
+			foreach($server_dir->list_servers(array(), $collision_filter) as $other_server) {
+				if($other_server->id != $server->id) $colliding_servers[$kind][] = $other_server;
+			}
+		}
+		$content->set('matching_servers_by_ip', $colliding_servers['ip']);
+		$content->set('matching_servers_by_host_key', $colliding_servers['host_key']);
 		$content->set('all_groups', $all_groups);
 		$content->set('all_servers', $all_servers);
 		$content->set('all_accounts', $all_accounts);
@@ -343,9 +352,26 @@ if(isset($_POST['sync'])) {
 		$content->set('server_admin_can_reset_host_key', $server_admin_can_reset_host_key);
 		switch($server->sync_status) {
 		case 'sync success': $content->set('sync_class', 'success'); break;
-		case 'sync warning': $content->set('sync_class', 'warning'); break;
 		case 'sync failure': $content->set('sync_class', 'danger'); break;
+		case 'sync warning':
+		case 'not synced yet':
+		// Without a class the page would wait for a sync that nobody requested
+		default: $content->set('sync_class', 'warning'); break;
 		}
+		// The text comes from the last status change in the log, which also tells since when it stands
+		$sync_message = ucfirst($server->sync_status);
+		$sync_date = null;
+		$last_sync = $server->get_last_sync_event();
+		if(!is_null($last_sync)) {
+			$last_sync_details = json_decode($last_sync->details);
+			if(isset($last_sync_details->value)) {
+				$sync_message = $last_sync_details->value;
+				$sync_date = $last_sync->date;
+			}
+		}
+		$content->set('sync_message', $sync_message);
+		$content->set('sync_date', $sync_date);
+		$content->set('sync_explanation', SyncStatusExplanation::explain($server, $sync_message, $server->sync_status, $active_user));
 	}
 }
 

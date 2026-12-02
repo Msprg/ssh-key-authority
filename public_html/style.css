@@ -112,6 +112,19 @@ span.date {
 	white-space: nowrap;
 }
 
+/* Marker next to a sync status: external key supervision has something to report for this server */
+a.supervision-warning,
+a.supervision-warning:hover,
+a.supervision-warning:focus {
+	color: #a94442;
+	text-decoration: none;
+}
+
+/* Since when the sync status on the server page has been standing */
+.sync-status-date {
+	padding: 0 0.5em;
+}
+
 /* ===== DEFINITION LISTS ===== */
 dl.oneline dt {
 	display: inline;
@@ -562,3 +575,7 @@ textarea {
 	background-color: #dff0d8;
 	padding: 0;
 }
+
+/* Explanation of the sync status, opened by "Explain" on the server page */
+.sync-explanation { max-width: 60em; }
+.sync-explanation ul { margin: 0.5em 0; padding-left: 1.5em; }

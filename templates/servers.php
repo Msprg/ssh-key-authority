@@ -17,6 +17,14 @@
 ##
 ?>
 <h1>Servers</h1>
+<?php if(!is_null(SyncDaemonStatus::warning())) { ?>
+<div class="alert alert-danger sync-daemon-warning">
+	<p><strong><?php out(SyncDaemonStatus::warning())?></strong></p>
+	<?php if($this->get('active_user') && $this->get('active_user')->admin) { ?>
+	<p>On the host of SSH Key Authority, check the service that runs <code>scripts/syncd.php</code>: <code>supervisorctl status keys-syncd</code> in the Docker image, <code>systemctl status keys-sync</code> otherwise.</p>
+	<?php } ?>
+</div>
+<?php } ?>
 <ul class="nav nav-tabs">
 	<li><a href="#list" data-toggle="tab">Server list</a></li>
 	<li><a href="#add" data-toggle="tab">Add server</a></li>
@@ -85,9 +93,9 @@
 			</div>
 		</div>
 		<?php if($this->get('admin')) { ?>
-		<form action="/servers_bulk_action" method="post">
-		<?php } ?>
+		<form action="<?php outurl('/servers_bulk_action')?>" method="post">
 			<?php out($this->get('active_user')->get_csrf_field(), ESC_NONE) ?>
+		<?php } ?>
 			<p><?php $total = count($this->get('servers')); out(number_format($total).' server'.($total == 1 ? '' : 's').' found')?></p>
 			<div class="ska-scroll-container">
 				<table class="table table-hover table-condensed">
@@ -107,20 +115,33 @@
 					<tbody>
 						<?php
 						foreach($this->get('servers') as $server) {
-							if($server->key_management != 'keys') {
-								$syncclass = '';
-							} else {
+							// A status is shown for servers that are synced and for decommissioned ones, where it is
+							// the result of removing the keys. For any other server the text is left over from the
+							// time it was still synced.
+							$syncclass = '';
+							$sync_details = '';
+							$sync_date = null;
+							$supervision_error = null;
+							if($server->key_management == 'keys' || $server->key_management == 'decommissioned') {
 								switch($server->sync_status) {
-								case 'not synced yet': $syncclass = 'warning'; break;
 								case 'sync failure':   $syncclass = 'danger';  break;
 								case 'sync success':   $syncclass = 'success'; break;
 								case 'sync warning':   $syncclass = 'warning'; break;
+								case 'not synced yet':
+								default:               $syncclass = 'warning'; break;
 								}
-							}
-							if($last_sync = $server->get_last_sync_event()) {
-								$sync_details = json_decode($last_sync->details)->value;
-							} else {
 								$sync_details = ucfirst($server->sync_status);
+								if($last_sync = $server->get_last_sync_event()) {
+									$last_sync_details = json_decode($last_sync->details);
+									if(isset($last_sync_details->value)) {
+										$sync_details = $last_sync_details->value;
+										// The text is only written when it changes, so this is how long it has been standing
+										$sync_date = $last_sync->date;
+									}
+								}
+								if($server->key_management == 'keys' && !is_null($server->key_supervision_error)) {
+									$supervision_error = trim(strtok($server->key_supervision_error, "\n"));
+								}
 							}
 						?>
 						<tr>
@@ -154,28 +175,43 @@
 								?>
 							</td>
 							<?php if($this->get('admin')) { ?>
-							<?php if(is_null($server->admins)) { ?>
+							<?php
+							$leaders = ServerDirectory::parse_admins($server->admins);
+							$has_active_leader = false;
+							$leader_list = array();
+							foreach($leaders as $leader) {
+								if($leader->active) $has_active_leader = true;
+								$item = '';
+								if($leader->type == 'group') {
+									$item .= '<span class="glyphicon glyphicon-list-alt"></span> ';
+								}
+								if($leader->active) {
+									$item .= hesc($leader->name);
+								} else {
+									$item .= '<s class="text-muted" title="Inactive user">'.hesc($leader->name).'</s> <span class="text-muted">(inactive)</span>';
+								}
+								$leader_list[] = $item;
+							}
+							?>
+							<?php if(count($leaders) == 0) { ?>
 							<td<?php if($server->key_management == 'keys') out(' class="danger"', ESC_NONE)?>>Server has no leaders</td>
 							<?php } else { ?>
-							<td>
-								<?php
-								$admins = explode(',', $server->admins);
-								$admin_list = '';
-								foreach($admins as $admin) {
-									$type = substr($admin, 0, 1);
-									$name = substr($admin, 2);
-									if($type == 'G') {
-										$admin_list .= '<span class="glyphicon glyphicon-list-alt"></span> ';
-									}
-									$admin_list .= hesc($name).', ';
-								}
-								$admin_list = substr($admin_list, 0, -2);
-								out($admin_list, ESC_NONE);
-								?>
+							<td<?php if(!$has_active_leader && $server->key_management == 'keys') out(' class="danger"', ESC_NONE)?>>
+								<?php out(implode(', ', $leader_list), ESC_NONE) ?>
+								<?php if(!$has_active_leader) { ?>
+								<br><span class="glyphicon glyphicon-warning-sign"></span> No active leader
+								<?php } ?>
 							</td>
 							<?php } ?>
 							<?php } ?>
-							<td class="<?php out($syncclass)?> nowrap"><?php if($server->key_management != 'none') out($sync_details) ?></td>
+							<td class="<?php out($syncclass)?> nowrap">
+								<?php if($sync_details !== '') { ?>
+								<span<?php if(!is_null($sync_date)) { ?> title="Status since <?php out($sync_date)?>"<?php } ?>><?php out($sync_details) ?></span>
+								<?php } ?>
+								<?php if(!is_null($supervision_error)) { ?>
+								<a href="<?php outurl('/servers/'.urlencode($server->hostname)) ?>" class="supervision-warning" title="External key supervision reported a problem: <?php out($supervision_error)?>"><span class="glyphicon glyphicon-warning-sign"></span><span class="sr-only">External key supervision reported a problem</span></a>
+								<?php } ?>
+							</td>
 						</tr>
 						<?php } ?>
 					</tbody>

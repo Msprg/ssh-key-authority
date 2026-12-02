@@ -20,13 +20,28 @@ $pending = $this->get('pending');
 $accounts = $this->get('accounts');
 $json = new StdClass;
 $json->sync_status = $sync_status;
-if(is_null($last_sync)) {
-	$json->last_sync = null;
-} else {
-	$json->last_sync = new StdClass;
-	$json->last_sync->date = $last_sync->date;
-	$json->last_sync->details = json_decode($last_sync->details)->value;
+// What the server page shows: the colour follows the status, the text is that of the last status change
+// in the log. A server without such an entry gets the status itself as text.
+switch($sync_status) {
+case 'sync success': $json->sync_class = 'success'; break;
+case 'sync failure': $json->sync_class = 'danger'; break;
+case 'sync warning':
+case 'not synced yet':
+default: $json->sync_class = 'warning'; break;
 }
+$json->message = ucfirst((string)$sync_status);
+$json->last_sync = null;
+if(!is_null($last_sync)) {
+	$last_sync_details = json_decode($last_sync->details);
+	if(isset($last_sync_details->value)) {
+		$json->last_sync = new StdClass;
+		$json->last_sync->date = $last_sync->date;
+		$json->last_sync->details = $last_sync_details->value;
+		$json->message = $last_sync_details->value;
+	}
+}
+// What the "Explain" button on the server page shows for this message
+$json->explanation = SyncStatusExplanation::explain($this->get('server'), $json->message, $sync_status, $this->get('active_user'));
 $json->accounts = array();
 foreach($accounts as $account) {
 	$jsa = new StdClass;
@@ -36,4 +51,6 @@ foreach($accounts as $account) {
 	$json->accounts[] = $jsa;
 }
 $json->pending = $pending;
+// Lets the page say why a pending sync does not start
+$json->daemon_warning = SyncDaemonStatus::warning();
 out(json_encode($json), ESC_NONE);
