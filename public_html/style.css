@@ -120,6 +120,14 @@ a.supervision-warning:focus {
 	text-decoration: none;
 }
 
+/* Quiet marker: the supervision may not look at everything on this server, which is not a problem */
+a.supervision-note,
+a.supervision-note:hover,
+a.supervision-note:focus {
+	color: #999;
+	text-decoration: none;
+}
+
 /* Since when the sync status on the server page has been standing */
 .sync-status-date {
 	padding: 0 0.5em;

@@ -820,11 +820,15 @@ class Server extends Record {
 				$accounts_with_unnoticed_keys[] = $account;
 			}
 		}
+		$supervision = new SupervisionReport($this->key_supervision_error);
 		$status_content = [
 			"warn_below_version" => 1,
 			"sync_status" => $this->sync_status,
 			"sync_status_message" => $sync_status_message,
-			"key_supervision_error" => $this->key_supervision_error,
+			// Only what is wrong. A check that warned about what the keys-sync user may not look at would warn
+			// on every server for ever; that goes into a field of its own.
+			"key_supervision_error" => $supervision->problem_text(),
+			"key_supervision_limits" => $supervision->limit_text(),
 			"accounts_with_unnoticed_keys" => $accounts_with_unnoticed_keys,
 			"expire" => $expire,
 		];

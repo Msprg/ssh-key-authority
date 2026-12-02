@@ -30,14 +30,6 @@ const MAX_KEY_TYPE_LENGTH = 64;
 /** How many account names a collected message lists before it says "and N more" */
 const MAX_LISTED_ACCOUNTS = 10;
 
-/**
- * The scan of a server was given up for a reason that the message explains completely to whoever reads the
- * server page (what is the matter and what to do). It is stored as it is, and it is not a fault of this
- * script that would have to be looked up in the error log.
- */
-class ScanSkippedException extends Exception {
-}
-
 $run_started = microtime(true);
 echo "===========================================\n";
 echo "Supervision run started at " . date('c') . "\n";
@@ -87,18 +79,17 @@ foreach ($servers as $listed_server) {
 	} catch (Throwable $e) {
 		unset($keys[$server->id]);
 		$unscanned_servers[$server->id] = true;
-		if ($e instanceof ScanSkippedException) {
-			$error_string .= $e->getMessage() . "\n";
-		} elseif ($ssh === null && $e instanceof SSHException) {
-			// The connection did not come about. That is not a failure of the supervision, and the message is
-			// the one the sync shows as its status, so say what it means here: nothing was looked at.
-			$error_string .= "Not scanned: " . $e->getMessage() . "\n";
+		// Whatever it was, the keys of this server were not looked at, and what was noted before the failure
+		// (limits of a scan that did not finish) says nothing any more.
+		if ($ssh === null && $e instanceof SSHException) {
+			// The connection did not come about. The message is the one the sync shows as its status, and
+			// the marker tells the readers of this text (SupervisionReport) that nothing was looked at.
+			$error_string = SupervisionReport::NOT_SCANNED . $e->getMessage() . "\n";
 		} else {
-			// The message is shown on the page of this very server, so it needs neither the host name nor
-			// the word "Exception". Where it came from is of use to whoever has to find the cause.
-			// Whatever it was, the keys of this server were not looked at; the same marker as above tells
-			// the readers of this text (server page, "Troubleshoot access") so.
-			$error_string .= "Not scanned: " . $e->getMessage() . "\n";
+			// The server was reached and the scan broke off. Nothing else reports that (the sync may well
+			// succeed), so it is a problem: shown as an error and passed on to monitoring. Where it came
+			// from is of use to whoever has to find the cause.
+			$error_string = SupervisionReport::SCAN_FAILED . $e->getMessage() . "\n";
 			$cause = $e;
 			while ($cause->getPrevious() !== null) $cause = $cause->getPrevious();
 			error_log("Reading external keys of {$server->hostname} failed: " . get_class($e) . ": " . $e->getMessage() . " ({$e->getFile()}:{$e->getLine()})"
@@ -247,12 +238,11 @@ function parse_user_entry(string $line) {
  * @param SSH $connection SSH connection instance to the server
  * @param array $keys_in_db_assoc Known keys, used to check if some keys need to be removed
  * @return array of ssh keys that are active on this server
- * @throws ScanSkippedException if the sshd configuration cannot be read
  */
 function read_server_keys(Server $server, string &$error_string, SSH $connection, $keys_in_db_assoc) {
 	global $server_dir;
 
-	if ($server->key_scan == 'off' || !external_keys_active($connection)) {
+	if ($server->key_scan == 'off' || !external_keys_active($connection, $error_string)) {
 		return [];
 	}
 	$user_entries = $connection->file_get_lines("/etc/passwd");
@@ -265,28 +255,50 @@ function read_server_keys(Server $server, string &$error_string, SSH $connection
 	$keys = [];
 	// Files that exist but cannot be read: reason => list of account names
 	$unreadable = [];
+	// Accounts with a file that can be read but not written
+	$unwritable = [];
 	try {
 		foreach ($user_entries as $user) {
 			if ($server->key_scan == 'full' || $user['user'] == 'root') {
 				$path = "{$user['home']}/.ssh/authorized_keys";
-				add_entries($keys, $user['user'], $connection, $path, $error_string, $keys_in_db_assoc, $unreadable);
+				add_entries($keys, $user['user'], $connection, $path, $error_string, $keys_in_db_assoc, $unreadable, $unwritable);
 				$path .= '2';
-				add_entries($keys, $user['user'], $connection, $path, $error_string, $keys_in_db_assoc, $unreadable);
+				add_entries($keys, $user['user'], $connection, $path, $error_string, $keys_in_db_assoc, $unreadable, $unwritable);
 			}
 		}
 	} catch (Exception $e) {
 		throw new Exception("Could not parse external keys in $path:\n  " . $e->getMessage(), 0, $e);
 	}
 	$error_string .= describe_unreadable_accounts($unreadable);
+	$error_string .= describe_unwritable_accounts($unwritable);
 
 	return $keys;
 }
 
 /**
+ * Name the accounts of a message: sorted, each once, and no more than MAX_LISTED_ACCOUNTS of them. The text
+ * depends only on the names, so that it stays the same from run to run as long as nothing changes on the
+ * server (every change of the stored text is logged as an event).
+ *
+ * @param array $accounts list of account names
+ * @return array number of accounts, "account" or "accounts", the names as text
+ */
+function list_account_names(array $accounts): array {
+	$accounts = array_values(array_unique($accounts));
+	sort($accounts, SORT_STRING);
+	$count = count($accounts);
+	$listed = implode(", ", array_slice($accounts, 0, MAX_LISTED_ACCOUNTS));
+	if ($count > MAX_LISTED_ACCOUNTS) {
+		$listed .= " and " . ($count - MAX_LISTED_ACCOUNTS) . " more";
+	}
+	return [$count, $count == 1 ? "account" : "accounts", $listed];
+}
+
+/**
  * Say in one line per reason which accounts have authorized_keys files that could not be read. On a server
  * where the sync user may not look into any home directory this used to be two lines per account.
- * The text depends only on the reasons and the account names (both sorted), so that it stays the same from
- * run to run as long as nothing changes on the server.
+ * Missing permission is a limit of the scan and not an error (see SupervisionReport): the keys-sync user is
+ * an ordinary user on most target servers and stays one.
  *
  * @param array $unreadable reason (as reported by the target server) => list of account names
  * @return string The messages, each terminated by a line feed; empty if there is nothing to report
@@ -295,17 +307,30 @@ function describe_unreadable_accounts(array $unreadable): string {
 	$messages = "";
 	ksort($unreadable, SORT_STRING);
 	foreach ($unreadable as $reason => $accounts) {
-		$accounts = array_values(array_unique($accounts));
-		sort($accounts, SORT_STRING);
-		$count = count($accounts);
-		$listed = implode(", ", array_slice($accounts, 0, MAX_LISTED_ACCOUNTS));
-		if ($count > MAX_LISTED_ACCOUNTS) {
-			$listed .= " and " . ($count - MAX_LISTED_ACCOUNTS) . " more";
-		}
+		list($count, $noun, $listed) = list_account_names($accounts);
+		// Only missing permission is how the server is set up. Anything else (I/O error, stale NFS handle)
+		// is a fault on the server and stays an error.
+		$prefix = ($reason === "Permission denied") ? SupervisionReport::LIMITED . "cannot read" : "Cannot read";
 		$reason = lcfirst($reason);
-		$messages .= "Cannot read ~/.ssh/authorized_keys of $count " . ($count == 1 ? "account" : "accounts") . " ($reason), keys in there are not supervised: $listed\n";
+		$messages .= "$prefix ~/.ssh/authorized_keys of $count $noun ($reason), keys in there are not supervised: $listed\n";
 	}
 	return $messages;
+}
+
+/**
+ * Say in one line which accounts have authorized_keys files that the keys-sync user can read but not write.
+ * Nothing is wrong as long as none of the keys in there is denied; a denied key that cannot be removed is
+ * reported as an error where it happens (add_entries()).
+ *
+ * @param array $unwritable list of account names
+ * @return string The message, terminated by a line feed; empty if there is nothing to report
+ */
+function describe_unwritable_accounts(array $unwritable): string {
+	if (empty($unwritable)) {
+		return "";
+	}
+	list($count, $noun, $listed) = list_account_names($unwritable);
+	return SupervisionReport::LIMITED . "the authorized_keys files of $count $noun are not writable for the keys-sync user, a denied key could not be removed from them: $listed\n";
 }
 
 /**
@@ -316,11 +341,17 @@ function describe_unreadable_accounts(array $unreadable): string {
  * for AuthorizedKeysFile directives. If any such directive disables .ssh/authorized_keys,
  * returns false.
  *
+ * A configuration file that the keys-sync user may not read (mode 0600 is the default on RHEL-like systems)
+ * does not stop the scan: it is noted as a limit, and what the readable files say decides. If they say
+ * nothing, the files are scanned, which is the sshd default and the safe side: a key that sshd would ignore
+ * is listed, instead of a key that works going unseen.
+ *
  * @param SSH $connection SSH connection instance to the server
+ * @param string &$error_string Reference to a string variable where messages are appended
  * @return bool true if they are active (users can login using keys in authorized_keys), false if they are ignored
- * @throws ScanSkippedException if a configuration file is missing or may not be read by the sync user
+ * @throws SSHException if a configuration file cannot be read for a reason other than its permissions
  */
-function external_keys_active($connection) {
+function external_keys_active($connection, string &$error_string) {
 	$authorized_keys_active = null;
 
 	// Helper to process config lines and update $authorized_keys_active
@@ -345,7 +376,9 @@ function external_keys_active($connection) {
 	};
 
 	// 1. Process main config file
-	$config_lines = read_sshd_config_file($connection, "/etc/ssh/sshd_config");
+	// Files that are missing or may not be read: state => list of paths
+	$unread = [];
+	$config_lines = read_sshd_config_file($connection, "/etc/ssh/sshd_config", $unread);
 	$process_lines($config_lines);
 
 	// 2. Process all files in /etc/ssh/sshd_config.d/
@@ -359,7 +392,7 @@ function external_keys_active($connection) {
 				$path = "/etc/ssh/sshd_config.d/" . $file;
 				echo "Reading config file $path\n";
 				try {
-					$lines = read_sshd_config_file($connection, $path);
+					$lines = read_sshd_config_file($connection, $path, $unread);
 					$process_lines($lines);
 				} catch (Exception $e) {
 					echo "Error reading config file $path: {$e->getMessage()}\n";
@@ -372,6 +405,8 @@ function external_keys_active($connection) {
 		throw $e;
 	}
 
+	$error_string .= describe_unread_sshd_config($unread, $authorized_keys_active);
+
 	// If we found any AuthorizedKeysFile directive, return its effect
 	if ($authorized_keys_active !== null) {
 		return $authorized_keys_active;
@@ -381,18 +416,17 @@ function external_keys_active($connection) {
 }
 
 /**
- * Read a file of the sshd configuration. Without it there is no telling whether sshd looks at
- * ~/.ssh/authorized_keys at all, so the scan of the server cannot go on. The usual reason is that the file
- * is only readable for root (mode 0600, the default on RHEL-like systems); say that, and what to do about
- * it, instead of "Could not read file".
+ * Read a file of the sshd configuration. A file that is missing or that the keys-sync user may not read is
+ * noted in $unread and read as empty.
  *
  * @param SSH $connection SSH connection instance to the server
  * @param string $path Full path of the configuration file (a fixed path or a name listed on the server)
+ * @param array &$unread Reference to an array ("unreadable" or "missing" => list of paths) that collects the
+ *                       files that could not be looked at
  * @return array The lines of the file
- * @throws ScanSkippedException if the file is missing or may not be read by the sync user
  * @throws SSHException if reading failed for another reason
  */
-function read_sshd_config_file(SSH $connection, string $path): array {
+function read_sshd_config_file(SSH $connection, string $path, array &$unread): array {
 	try {
 		return $connection->file_get_lines($path);
 	} catch (SSHException $e) {
@@ -402,35 +436,39 @@ function read_sshd_config_file(SSH $connection, string $path): array {
 		} catch (SSHException $e2) {
 			throw $e;
 		}
-		throw sshd_config_failure($path, $state, $e);
+		if ($state !== 'unreadable' && $state !== 'missing') {
+			// The state of the file does not explain the failure
+			throw $e;
+		}
+		$unread[$state][] = $path;
+		return [];
 	}
 }
 
 /**
- * Choose the message for an sshd configuration file that could not be read.
+ * Say which files of the sshd configuration could not be looked at and what the scan did instead.
  *
- * @param string $path Full path of the configuration file
- * @param string $state What the target server says about the file: "unreadable", "missing" or anything else
- * @param SSHException $cause The failure of the attempt to read the file
- * @return Exception What to throw: a ScanSkippedException with a complete explanation, or $cause itself if
- *                   the state of the file does not explain the failure
+ * @param array $unread "unreadable" or "missing" => list of paths
+ * @param bool|null $authorized_keys_active What the files that could be read say: true or false if one of
+ *                                          them has an AuthorizedKeysFile line, null if none has
+ * @return string The messages, each terminated by a line feed; empty if every file was read
  */
-function sshd_config_failure(string $path, string $state, SSHException $cause): Exception {
-	$consequence = "so the supervision cannot tell whether sshd honours ~/.ssh/authorized_keys on this server";
-	if ($state === 'unreadable') {
-		return new ScanSkippedException(
-			"Not scanned: the keys-sync user is not allowed to read $path, $consequence. "
-			. "Give that user read access to the file (an ACL entry for keys-sync, or mode 0644), or set the key scan of this server to off.",
-			0, $cause
-		);
-	} elseif ($state === 'missing') {
-		return new ScanSkippedException(
-			"Not scanned: $path does not exist or the keys-sync user cannot see it (some systems keep it "
-			. "in /usr/etc/ssh), $consequence.",
-			0, $cause
-		);
+function describe_unread_sshd_config(array $unread, $authorized_keys_active): string {
+	if ($authorized_keys_active === null) {
+		$consequence = ", so the scan assumes that sshd honours ~/.ssh/authorized_keys on this server";
+	} elseif ($authorized_keys_active) {
+		$consequence = "; the rest of the configuration says that sshd honours ~/.ssh/authorized_keys";
+	} else {
+		$consequence = "; the rest of the configuration says that sshd ignores ~/.ssh/authorized_keys, so no files are scanned";
 	}
-	return $cause;
+	$messages = "";
+	if (!empty($unread['unreadable'])) {
+		$messages .= SupervisionReport::LIMITED . "the keys-sync user is not allowed to read " . implode(", ", $unread['unreadable']) . "$consequence\n";
+	}
+	if (!empty($unread['missing'])) {
+		$messages .= SupervisionReport::LIMITED . implode(", ", $unread['missing']) . " does not exist or the keys-sync user cannot see it (some systems keep it in /usr/etc/ssh)$consequence\n";
+	}
+	return $messages;
 }
 
 /**
@@ -478,8 +516,10 @@ function parse_authorized_keys_line(string $line) {
  * @param array $keys_in_db_assoc Known keys, used to check if some keys need to be removed
  * @param array &$unreadable Reference to an array (reason => list of account names) that collects the accounts
  *                           whose file exists but cannot be read
+ * @param array &$unwritable Reference to a list of account names that collects the accounts whose file can be
+ *                           read but not written
  */
-function add_entries(array &$entries, string $user, SSH $ssh, string $filename, string &$error_string, $keys_in_db_assoc, array &$unreadable) {
+function add_entries(array &$entries, string $user, SSH $ssh, string $filename, string &$error_string, $keys_in_db_assoc, array &$unreadable, array &$unwritable) {
 	try {
 		$lines = $ssh->file_get_lines($filename);
 	} catch (SSHException $e) {
@@ -494,7 +534,7 @@ function add_entries(array &$entries, string $user, SSH $ssh, string $filename, 
 	$shell_escaped_filename = escapeshellarg($filename);
 	$output = $ssh->exec("test -w {$shell_escaped_filename}; echo $?");
 	if ($output !== "0\n") {
-		$error_string .= "The file {$filename} is not writable for the keys-sync user. This will prevent key authority from removing old keys.\n";
+		$unwritable[] = $user;
 	}
 	$file_modified = false;
 	$new_filecontent = '';

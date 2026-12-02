@@ -201,15 +201,62 @@ function show_key(ExternalKey $key, array $buttons, string $relative_request_url
 		?>
 		<h2>Errors while scanning for new keys</h2>
 		<?php
-		if (empty($this->get('supervise_errors'))) {
+		// What is stored per server, sorted by how much it matters: problems are listed in full, servers
+		// that were not reached and servers where the scan may not look at everything only by name.
+		$scan_problems = [];
+		$scan_not_scanned = [];
+		$scan_limited = [];
+		foreach ($this->get('supervise_errors') as $server) {
+			$report = SupervisionReport::of_server($server);
+			if ($report->has_problems()) $scan_problems[] = [$server, $report];
+			if ($report->was_not_scanned()) $scan_not_scanned[] = [$server, $report];
+			elseif ($report->is_limited()) $scan_limited[] = [$server, $report];
+		}
+		if (empty($scan_problems)) {
 			?><p>There were no errors during the scan for new, unknown keys.</p><?php
 		} else {
 			?><p>The following errors occurred while scanning for new, unknown keys:</p><?php
-			foreach ($this->get('supervise_errors') as $server) { ?>
-			<h4><?php out($server->hostname) ?></h4>
-			<pre><?php out($server->key_supervision_error) ?></pre>
+			foreach ($scan_problems as list($server, $report)) { ?>
+			<h4><a href="<?php outurl('/servers/'.urlencode($server->hostname)) ?>" class="server"><?php out($server->hostname) ?></a></h4>
+			<pre><?php out(implode("\n", $report->problems)) ?></pre>
 			<?php }
 		}
+		if (!empty($scan_not_scanned)) { ?>
+		<h3>Servers that were not scanned</h3>
+		<p>The last scan did not look at <?php out(count($scan_not_scanned)) ?> <?php out(count($scan_not_scanned) == 1 ? 'server' : 'servers') ?>, in most cases because the server could not be reached. Keys found there earlier stay listed.</p>
+		<p><a data-toggle="collapse" href="#scan_not_scanned">Show the servers</a></p>
+		<div id="scan_not_scanned" class="collapse">
+			<table class="table table-condensed">
+				<thead><tr><th>Server</th><th>Reason</th></tr></thead>
+				<tbody>
+					<?php foreach ($scan_not_scanned as list($server, $report)) { ?>
+					<tr>
+						<td class="nowrap"><a href="<?php outurl('/servers/'.urlencode($server->hostname)) ?>" class="server"><?php out($server->hostname) ?></a></td>
+						<td><?php out(implode('; ', $report->not_scanned)) ?></td>
+					</tr>
+					<?php } ?>
+				</tbody>
+			</table>
+		</div>
+		<?php }
+		if (!empty($scan_limited)) { ?>
+		<h3>Servers with limited supervision</h3>
+		<p>On <?php out(count($scan_limited)) ?> <?php out(count($scan_limited) == 1 ? 'server' : 'servers') ?> the scan may not look at everything, because the <code>keys-sync</code> user has no access to some home directories or to the sshd configuration. This is not an error, but keys in files the scan cannot read are not found.</p>
+		<p><a data-toggle="collapse" href="#scan_limited">Show the servers</a></p>
+		<div id="scan_limited" class="collapse">
+			<table class="table table-condensed">
+				<thead><tr><th>Server</th><th>What the scan may not look at</th></tr></thead>
+				<tbody>
+					<?php foreach ($scan_limited as list($server, $report)) { ?>
+					<tr>
+						<td class="nowrap"><a href="<?php outurl('/servers/'.urlencode($server->hostname)) ?>" class="server"><?php out($server->hostname) ?></a></td>
+						<td><?php foreach ($report->limits as $limit) { out(ucfirst($limit)); ?><br><?php } ?></td>
+					</tr>
+					<?php } ?>
+				</tbody>
+			</table>
+		</div>
+		<?php }
 		?>
 	</div>
 	<div class="tab-pane fade" id="allowed">

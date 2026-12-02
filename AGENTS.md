@@ -89,6 +89,11 @@ This document gives AI agents enough context to work safely in this repo.
   server page, and next to a pending status) instead of showing "Pending" for ever.
 - "Explain" on the server page: `SyncStatusExplanation` turns the status message into what happened and what
   to do, for that server and that viewer. A new status message needs an entry there and in `templates/help.php`.
+- Supervision results: `server.key_supervision_error` holds one finding per line, and `SupervisionReport` sorts
+  them by prefix: "Not scanned: " (the server was not reached), "Limited: " (keys-sync may not read a home directory
+  or the sshd configuration: how the target is set up, not an error) and everything else (a problem). Only
+  problems are shown red and reach the monitoring status file as `key_supervision_error`. Pages must go through
+  `SupervisionReport` instead of testing the column for null, and a new message of the scan has to pick its kind.
 - Periodic tasks:
   - `scripts/ldap_update.php` (LDAP sync)
   - `scripts/supervise_external_keys.php` (detect external keys)

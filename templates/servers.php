@@ -122,6 +122,7 @@
 							$sync_details = '';
 							$sync_date = null;
 							$supervision_error = null;
+							$supervision_note = null;
 							if($server->key_management == 'keys' || $server->key_management == 'decommissioned') {
 								switch($server->sync_status) {
 								case 'sync failure':   $syncclass = 'danger';  break;
@@ -139,8 +140,15 @@
 										$sync_date = $last_sync->date;
 									}
 								}
-								if($server->key_management == 'keys' && !is_null($server->key_supervision_error)) {
-									$supervision_error = trim(strtok($server->key_supervision_error, "\n"));
+								// Only a problem is marked as one. That the scan may not look at everything on a
+								// server, or did not reach a server the sync does reach, gets a quiet marker.
+								$supervision = SupervisionReport::of_server($server);
+								if($supervision->has_problems()) {
+									$supervision_error = trim(strtok($supervision->problems[0], "\n"));
+								} elseif($supervision->not_scanned_is_news($server->sync_status)) {
+									$supervision_note = 'The last scan for external keys did not look at this server: '.$supervision->not_scanned[0];
+								} elseif($supervision->is_limited() && !$supervision->was_not_scanned()) {
+									$supervision_note = 'External key supervision is limited on this server: '.implode('; ', $supervision->limits);
 								}
 							}
 						?>
@@ -210,6 +218,8 @@
 								<?php } ?>
 								<?php if(!is_null($supervision_error)) { ?>
 								<a href="<?php outurl('/servers/'.urlencode($server->hostname)) ?>" class="supervision-warning" title="External key supervision reported a problem: <?php out($supervision_error)?>"><span class="glyphicon glyphicon-warning-sign"></span><span class="sr-only">External key supervision reported a problem</span></a>
+								<?php } elseif(!is_null($supervision_note)) { ?>
+								<a href="<?php outurl('/servers/'.urlencode($server->hostname)) ?>" class="supervision-note" title="<?php out($supervision_note)?>"><span class="glyphicon glyphicon-eye-close"></span><span class="sr-only"><?php out($supervision_note)?></span></a>
 								<?php } ?>
 							</td>
 						</tr>

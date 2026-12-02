@@ -86,10 +86,36 @@
 	<?php } ?>
 </div>
 <?php } ?>
-<?php if($this->get('server')->key_management == 'keys' && $this->get('server')->key_supervision_error !== null) { ?>
+<?php
+// What the scan for external keys stored about this server: problems are an error, the rest is not
+$supervision = SupervisionReport::of_server($this->get('server'));
+?>
+<?php if($supervision->has_problems()) { ?>
 <div class="alert alert-danger">
 	<p>External key supervision reported a problem on this server:</p>
-	<pre><?php out($this->get('server')->key_supervision_error) ?></pre>
+	<pre><?php out(implode("\n", $supervision->problems)) ?></pre>
+</div>
+<?php } ?>
+<?php if($supervision->was_not_scanned()) { ?>
+<div class="alert alert-<?php out($supervision->not_scanned_is_news($this->get('server')->sync_status) ? 'warning' : 'info') ?>">
+	<p>The last scan for external keys did not look at this server:</p>
+	<ul>
+		<?php foreach($supervision->not_scanned as $reason) { ?>
+		<li><?php out(ucfirst($reason)) ?></li>
+		<?php } ?>
+	</ul>
+	<p>Keys found there earlier stay listed until a scan succeeds.</p>
+</div>
+<?php } ?>
+<?php if($supervision->is_limited()) { ?>
+<div class="alert alert-info supervision-limits">
+	<p><strong>External key supervision is limited on this server.</strong> The scan runs as the <code>keys-sync</code> user and may not look at everything:</p>
+	<ul>
+		<?php foreach($supervision->limits as $limit) { ?>
+		<li><?php out(ucfirst($limit)) ?></li>
+		<?php } ?>
+	</ul>
+	<p>This is not an error, and syncing keys is not affected. To have these keys supervised, give <code>keys-sync</code> access to the files on the server (for example with an ACL)<?php if($this->get('admin')) { ?>; to stop looking for them, change "Key supervision" in the Settings tab<?php } ?>.</p>
 </div>
 <?php } ?>
 <?php if($this->get('admin') || $this->get('server_admin')) { ?>

@@ -125,7 +125,7 @@ nginx logs on a host install.
 - The **Servers** list can be filtered by sync status: "Sync success", "Sync warning", "Sync failure" and
   "Not synced yet".
 - Errors from the search for unmanaged keys are shown on the server page and at the bottom of the **New
-  keys** tab of the Public keys page. See [Unmanaged keys](../guide/external-keys.md#scan-errors).
+  keys** tab of the Public keys page. See [Unmanaged keys](../guide/external-keys.md#scan-results).
 
 The meaning of each status message is described in
 [How keys reach servers](../concepts/key-distribution.md#failures-and-retries).
@@ -185,6 +185,7 @@ SKA writes a JSON file to each managed server. Its path and expiry are set in `[
   "sync_status": "sync success",
   "sync_status_message": "Synced successfully",
   "key_supervision_error": null,
+  "key_supervision_limits": null,
   "accounts_with_unnoticed_keys": [],
   "expire": "Mon, 02 Mar 2026 11:15:03 +0000"
 }
@@ -195,7 +196,8 @@ SKA writes a JSON file to each managed server. Its path and expiry are set in `[
 | `warn_below_version` | Lowest version of the check script that understands the file (currently 1) |
 | `sync_status` | The server's status in SKA |
 | `sync_status_message` | Message of the last status change, or `null` |
-| `key_supervision_error` | Stored errors of the unmanaged key search, or `null` |
+| `key_supervision_error` | Problems found by the unmanaged key search, or `null` |
+| `key_supervision_limits` | What the search may not look at on this server because of the permissions of `keys-sync`, or `null`. Not an error; see [Scan results](../guide/external-keys.md#scan-results) |
 | `accounts_with_unnoticed_keys` | Accounts with an unmanaged key that is still "new" and was first seen at least 96 hours ago |
 | `expire` | Time of writing plus `status_file_timeout` seconds (RFC 2822) |
 
@@ -292,7 +294,7 @@ you start it again or restart the container.
 | A server's sync failed | Checkmk WARN on that server; Servers list filtered on "Sync failure"; `sync_status` endpoint |
 | SKA has lost contact with a server | Expired status file (Checkmk WARN) |
 | Unmanaged keys left unreviewed for 96 hours | `accounts_with_unnoticed_keys` (Checkmk WARN) |
-| Scan errors on a server | `key_supervision_error` (Checkmk WARN); New keys tab |
+| Scan problems on a server | `key_supervision_error` (Checkmk WARN); New keys tab |
 | LDAP sync problems | `ERROR` and `WARNING` lines in `ldap_update.log`; a number other than 0 before "not synced" in the "finished" line. In that case the script also writes "N user(s) could NOT be synced" with the user names to stderr (which cron appends to the same log) and exits with status 1. |
 | Cron jobs not running | No new "ldap_update: finished" line every minute; `supervise_external_keys.log` no longer growing |
 | Cron jobs overlapping or hanging | "run skipped, the previous run is still going" lines, especially several in a row |

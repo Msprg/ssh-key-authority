@@ -188,7 +188,7 @@
 					<?php if(!is_null($sync_date)) { ?>
 					<br><small class="text-muted nowrap">since <?php out($sync_date)?></small>
 					<?php } ?>
-					<?php if($server->key_management == 'keys' && !is_null($server->key_supervision_error)) { ?>
+					<?php if(SupervisionReport::of_server($server)->has_problems()) { ?>
 					<br><a href="<?php outurl('/servers/'.urlencode($server->hostname)) ?>" class="supervision-warning"><span class="glyphicon glyphicon-warning-sign"></span> <small>External key supervision reported a problem</small></a>
 					<?php } ?>
 				</td>

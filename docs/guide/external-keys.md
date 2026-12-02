@@ -71,11 +71,16 @@ account, `keys-sync` must be able to:
 - read `authorized_keys` and `authorized_keys2` if they exist,
 - write them, so that denied keys can be removed.
 
-Anything else is reported as a [scan error](#scan-errors): a home directory that cannot be entered gives
-"Permission denied" even when there is no key file, and every key file that `keys-sync` can read but not
-write gives a "not writable" warning, whether or not it holds a denied key. On most systems this means granting access
-explicitly, for example with POSIX ACLs. If you do not want that, use "Scan only keys of the root account"
-or "Disabled" for the server.
+Where it cannot, the scan goes on with what it may look at and records this as a
+[limit of the scan](#scan-results), not as an error: a home directory that cannot be entered counts as
+"cannot read" even when there is no key file, and a key file that `keys-sync` can read but not write is
+noted as not writable, whether or not it holds a denied key. On most systems full coverage means granting
+access explicitly, for example with POSIX ACLs. If you do not want that, you can leave the limit standing, or
+use "Scan only keys of the root account" or "Disabled" for the server.
+
+The same goes for the sshd configuration: a file that `keys-sync` may not read (mode 0600 is the default on
+RHEL-like systems) is noted as a limit, and the scan decides by the files it can read. If those say nothing
+about `AuthorizedKeysFile`, it scans the key files, as that is the sshd default.
 
 See [Prepare target servers](../getting-started/target-servers.md) for the rest of the target server setup.
 
@@ -86,7 +91,7 @@ external keys:
 
 | Tab | Contents | Buttons |
 | --- | --- | --- |
-| New keys | keys found by the scan that nobody has decided on yet, followed by the scan errors of all servers whose key management is SSH Key Authority | Allow, Deny |
+| New keys | keys found by the scan that nobody has decided on yet, followed by the [scan results](#scan-results) of all servers whose key management is SSH Key Authority | Allow, Deny |
 | Allowed keys | keys marked as allowed | Deny |
 | Denied keys | keys marked as denied | Allow |
 
@@ -166,27 +171,39 @@ Mail is only sent when `[email] enabled` is set, and `[email] reroute` applies a
 A known key that appears in a further account or on a further server does not trigger an email. Check the
 New keys tab, or rely on the monitoring warning below.
 
-## Scan errors
+## Scan results
 
-Problems found during a scan are stored per server and shown in two places:
+What a scan has to say about a server is stored per server, one finding per line, and replaced on every
+run. There are three kinds, and only the first is treated as an error:
 
-- on the server page, as a red box "External key supervision reported a problem on this server",
-- on the Public keys page, at the bottom of the New keys tab, under "Errors while scanning for new keys".
+| Kind | Stored as | Shown |
+| --- | --- | --- |
+| Problem | a line without prefix | red box on the server page, warning sign next to the sync status in the server list and on the home page, listed in full on the Public keys page |
+| Not scanned | `Not scanned: <reason>` | box on the server page; in the server list a grey marker, and only if the sync of the server does not fail as well (then the sync status names the reason already) |
+| Limited | `Limited: <what>` | blue box on the server page; in the server list a grey marker, unless the scan also found a problem (then the warning sign is shown) |
 
-The server list marks such a server with a warning sign next to its sync status. Both places show only
-servers whose key management is SSH Key Authority. The errors are replaced on every run and disappear after
-a run without errors. Typical messages:
+On the Public keys page, at the bottom of the New keys tab under "Errors while scanning for new keys",
+problems are listed in full; servers that were not scanned and servers with limited supervision follow as
+two lists that are folded by default. All places show only servers whose key management is SSH Key Authority.
 
-| Message | Cause |
-| --- | --- |
-| `Not scanned: <reason>` | nothing on the server was looked at: the connection failed (the reason is the one the sync shows as status), or `sshd_config`, a file in `sshd_config.d/` or `/etc/passwd` could not be read |
-| `Not scanned: the keys-sync user is not allowed to read /etc/ssh/sshd_config, ...` | without that file the scan cannot tell whether sshd honours `~/.ssh/authorized_keys`; give `keys-sync` read access to it or set the key scan of the server to off |
-| `Cannot read ~/.ssh/authorized_keys of <n> accounts (<reason>), keys in there are not supervised: <names>` | `keys-sync` cannot enter the home directories or read the key files of these accounts |
-| `The file <file> is not writable for the keys-sync user. ...` | `keys-sync` can read the file but not write it, so denied keys cannot be removed from it |
-| `Line <n> in <file> has an invalid format.` | the line is not a key line the scan understands |
-| `Line <n> in <file> has a key of type <type>, which is not supported: the key is not supervised.` | the name of the key type is longer than 64 characters, which no key type of OpenSSH is |
-| `Removing 'denied' keys from <file> failed: ...` | writing the cleaned file failed |
-| `Could not save status info in <file>: ...` | the status file could not be written |
+A limit is how the target server is set up: `keys-sync` is an ordinary user there and may not look at
+everything. It stays until somebody changes the permissions or the key supervision setting, so it is not
+reported as an error, and it does not make the [monitoring check](#status-file-and-monitoring) warn. It does
+mean that keys in the files the scan cannot read are not found.
+
+| Message | Kind | Cause |
+| --- | --- | --- |
+| `Not scanned: <reason>` | not scanned | the connection failed, so nothing on the server was looked at. The reason is the one the sync shows as status. The status file on the server is not written in this case |
+| `Scan failed: <reason>` | problem | the server was reached but the scan broke off, for example because `/etc/passwd` or the sshd configuration could not be read for a reason other than permissions. Nothing on the server was looked at; details are in the error log |
+| `Cannot read ~/.ssh/authorized_keys of <n> accounts (<reason>), keys in there are not supervised: <names>` | problem | the files exist but reading failed for a reason other than permissions (I/O error, stale NFS handle) |
+| `Limited: the keys-sync user is not allowed to read <files>, so the scan assumes that sshd honours ~/.ssh/authorized_keys on this server` | limited | no readable file of the sshd configuration has an `AuthorizedKeysFile` line; the scan goes on as with the sshd default. The end of the message differs when a readable file has such a line |
+| `Limited: <files> does not exist or the keys-sync user cannot see it ...` | limited | as above, for a missing file |
+| `Limited: cannot read ~/.ssh/authorized_keys of <n> accounts (permission denied), keys in there are not supervised: <names>` | limited | `keys-sync` cannot enter the home directories or read the key files of these accounts |
+| `Limited: the authorized_keys files of <n> accounts are not writable for the keys-sync user, a denied key could not be removed from them: <names>` | limited | `keys-sync` can read the files but not write them. Nothing is wrong until a key in one of them is denied |
+| `Line <n> in <file> has an invalid format.` | problem | the line is not a key line the scan understands |
+| `Line <n> in <file> has a key of type <type>, which is not supported: the key is not supervised.` | problem | the name of the key type is longer than 64 characters, which no key type of OpenSSH is |
+| `Removing 'denied' keys from <file> failed: ...` | problem | writing the cleaned file failed |
+| `Could not save status info in <file>: ...` | problem | the status file could not be written |
 
 Keys that were known on a server stay listed while that server cannot be scanned; they are only dropped
 after a scan that no longer finds them.
@@ -201,7 +218,9 @@ Both the sync and this script write a JSON status file on the target server, by 
 `/var/local/keys-sync.status` (`[monitoring] status_file_path`, see
 [Configuration reference](../reference/configuration.md#monitoring)). Relevant to unmanaged keys are:
 
-- `key_supervision_error`: the stored scan errors, or `null`,
+- `key_supervision_error`: the problems the scan found, or `null`,
+- `key_supervision_limits`: what the scan may not look at on this server, or `null` (the shipped check does not
+  warn about it),
 - `accounts_with_unnoticed_keys`: accounts holding a key that is still "new" and was first seen there at
   least 96 hours ago,
 - `expire`: the time of writing plus `[monitoring] status_file_timeout` seconds (7200 if the key is
@@ -209,10 +228,10 @@ Both the sync and this script write a JSON status file on the target server, by 
 
 `keys-sync` must be able to write the file; see
 [Prepare target servers](../getting-started/target-servers.md#status-file). If writing fails, the error is
-added to the server's scan errors.
+added to the server's scan results as a problem.
 
 `monitoring/checkmk_script.py` is a Checkmk local check that reads `/var/local/keys-sync.status` (the path is
-fixed in the script). It reports WARN when there is a scan error, when the file has expired, when the sync
+fixed in the script). It reports WARN when the scan found a problem, when the file has expired, when the sync
 status is not "sync success", and when there are unnoticed keys:
 
 ```text
@@ -232,6 +251,6 @@ php /srv/keys/scripts/supervise_external_keys.php
 ```
 
 It prints one block per server ("Reading external ssh keys from ...", the `sshd_config.d` files it reads and
-any removals). Scan errors are mostly not printed; they are stored for the server pages as described above.
+any removals). Scan results are mostly not printed; they are stored for the server pages as described above.
 Which user runs the job depends on the installation: see [Install with Docker](../getting-started/docker.md#who-reads-the-private-key)
 and [Install without Docker](../getting-started/bare-metal.md#cron-jobs).

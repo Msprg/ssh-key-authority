@@ -203,18 +203,45 @@ foreach($by_address as $address => $group) {
 }
 if(!$found) echo "(none)\n";
 
+/**
+ * What the stored supervision text of a server amounts to. Since 1.7.2 a line that starts with "Limited: " or
+ * "Not scanned: " is not an error (this script does not load the application, so it sorts the lines itself).
+ * @return string 'ok', 'limited', 'not scanned' or 'error'
+ */
+function supervision_state($text) {
+	$state = 'ok';
+	foreach(explode("\n", (string)$text) as $line) {
+		if(trim($line) === '') continue;
+		if(strncmp($line, 'Limited: ', 9) === 0) { if($state == 'ok') $state = 'limited'; }
+		elseif(strncmp($line, 'Not scanned: ', 13) === 0) { $state = 'not scanned'; }
+		else return 'error';
+	}
+	return $state;
+}
+
 section('Managed servers sharing a host key (what the "same host key" check compares)');
 $found = false;
 foreach($by_key as $key_id => $group) {
 	if(count($group) < 2) continue;
 	$found = true;
 	echo "{$key_id}\n";
-	foreach($group as $row) echo "    {$row['hostname']}  ip {$row['stored_ip']}  [{$row['sync_status']}: {$row['last_sync_message']}, since {$row['message_since_utc']}]  supervision: ".($row['supervision_error'] === '' || $row['supervision_error'] === null ? 'ok' : 'error')."\n";
+	foreach($group as $row) echo "    {$row['hostname']}  ip {$row['stored_ip']}  [{$row['sync_status']}: {$row['last_sync_message']}, since {$row['message_since_utc']}]  supervision: ".supervision_state($row['supervision_error'])."\n";
 }
 if(!$found) echo "(none)\n";
 
 section('Contradictions');
-query($db, 'Servers marked "sync success" that have a supervision error', "SELECT hostname, sync_status, key_supervision_error FROM server WHERE sync_status = 'sync success' AND key_supervision_error IS NOT NULL AND key_management = 'keys'");
+echo "\n--- Servers marked \"sync success\" that have a supervision error or were not scanned\n";
+$states = array();
+foreach($servers as $s) {
+	if($s['key_management'] != 'keys') continue;
+	$state = supervision_state(isset($s['key_supervision_error']) ? $s['key_supervision_error'] : '');
+	$states[$state] = (isset($states[$state]) ? $states[$state] : 0) + 1;
+	if($s['sync_status'] == 'sync success' && ($state == 'error' || $state == 'not scanned')) {
+		echo "{$s['hostname']}\t{$state}\t".str_replace("\n", ' | ', trim($s['key_supervision_error']))."\n";
+	}
+}
+echo "\n--- Supervision state of managed servers\n";
+foreach($states as $state => $count) echo "{$state}\t{$count}\n";
 query($db, 'Account status compared with the status of its server', "SELECT s.sync_status AS server_status, sa.sync_status AS account_status, COUNT(*) AS accounts FROM server_account sa INNER JOIN server s ON s.id = sa.server_id WHERE s.key_management = 'keys' GROUP BY s.sync_status, sa.sync_status");
 query($db, 'Servers that are not managed by keys but still carry a status or supervision error', "SELECT hostname, key_management, sync_status, LEFT(key_supervision_error, 120) AS supervision_error FROM server WHERE key_management <> 'keys' AND (sync_status <> 'not synced yet' OR key_supervision_error IS NOT NULL)");
 query($db, 'Distinct last sync messages', "SELECT x.details, COUNT(*) AS servers FROM (SELECT (SELECT se.details FROM server_event se WHERE se.server_id = s.id AND se.details LIKE '{\"action\":\"Sync status change\"%' ORDER BY se.id DESC LIMIT 1) AS details FROM server s WHERE s.key_management = 'keys') x GROUP BY x.details ORDER BY servers DESC");
@@ -228,7 +255,7 @@ query($db, 'Servers whose status flaps most, last 7 days', "SELECT s.hostname, C
 section('Recent events of servers that are not "sync success" or have a supervision error (10 each)');
 foreach($servers as $s) {
 	if($s['key_management'] != 'keys') continue;
-	if($s['sync_status'] == 'sync success' && empty($s['key_supervision_error'])) continue;
+	if($s['sync_status'] == 'sync success' && in_array(supervision_state(isset($s['key_supervision_error']) ? $s['key_supervision_error'] : ''), array('ok', 'limited'))) continue;
 	echo "\n# {$s['hostname']}\n";
 	try {
 		$stmt = $db->prepare("SELECT se.date, se.actor_id, LEFT(se.details, 400) AS details FROM server_event se WHERE se.server_id = ? ORDER BY se.id DESC LIMIT 10");

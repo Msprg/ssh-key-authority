@@ -279,7 +279,9 @@ history_username_env_format = "BASH_HISTORY_USERNAME={uid}"
 
 SKA writes the status file over SSH at the end of each sync and after each unmanaged-key scan of the
 server. It is a single JSON object with the fields `warn_below_version`, `sync_status`,
-`sync_status_message`, `key_supervision_error`, `accounts_with_unnoticed_keys` and `expire` (a date in RFC 2822 format). A
+`sync_status_message`, `key_supervision_error` (problems only), `key_supervision_limits` (what the scan may
+not look at; not an error), `accounts_with_unnoticed_keys` and `expire` (a date in RFC 2822 format); see
+[Monitoring](../operations/monitoring.md#status-file-on-target-servers). A
 monitoring check on the target can raise an alert when `expire` has passed, which means SKA has not reached
 the server for that long. Choose a timeout longer than the interval between syncs and scans.
 
