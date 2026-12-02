@@ -23,6 +23,24 @@ $active_user = User::get_keys_sync_user();
 
 /** Seconds after which the facts collected from a target server are collected again */
 const HOST_FACTS_MAX_AGE = 900;
+/** A server that takes longer than this many seconds gets its duration printed to the log */
+const SLOW_SERVER_SECONDS = 5;
+/** Width of the column external_key.type (migrations/014.php) */
+const MAX_KEY_TYPE_LENGTH = 64;
+/** How many account names a collected message lists before it says "and N more" */
+const MAX_LISTED_ACCOUNTS = 10;
+
+/**
+ * The scan of a server was given up for a reason that the message explains completely to whoever reads the
+ * server page (what is the matter and what to do). It is stored as it is, and it is not a fault of this
+ * script that would have to be looked up in the error log.
+ */
+class ScanSkippedException extends Exception {
+}
+
+$run_started = microtime(true);
+echo "===========================================\n";
+echo "Supervision run started at " . date('c') . "\n";
 
 $keys_in_db = ExternalKey::list_external_keys();
 
@@ -34,38 +52,92 @@ foreach ($keys_in_db as $key) {
 
 $servers = $server_dir->list_servers([], ['key_management' => ['keys']]);
 $keys = [];
-foreach ($servers as $server) {
+// Servers of this run's list whose keys could not be read this time (connection failed, scan aborted).
+// Nothing is known about their keys now, which is not the same as "the keys are gone".
+$unscanned_servers = [];
+$skipped_servers = 0;
+foreach ($servers as $listed_server) {
+	$server_started = microtime(true);
+	// The list was loaded at the start and a run takes minutes. Take the server as it is now, so that a
+	// server that has been removed or is no longer managed in the meantime is left alone, and nothing is
+	// decided on old values.
+	try {
+		$server = $server_dir->get_server_by_id($listed_server->id);
+	} catch (ServerNotFoundException $e) {
+		echo "===========================================\n";
+		echo "Skipping {$listed_server->hostname}: it has been deleted since this run started\n";
+		$skipped_servers++;
+		continue;
+	}
+	if ($server->key_management != 'keys' || $server->deleted) {
+		echo "===========================================\n";
+		echo "Skipping {$server->hostname}: its keys are no longer managed\n";
+		$skipped_servers++;
+		continue;
+	}
+	$stored_error = $server->key_supervision_error;
 	$ssh = null;
 	$error_string = "";
-	$start_time = date('c');
 	try {
 		echo "===========================================\n";
 		echo "Reading external ssh keys from {$server->hostname}\n";
 
 		$ssh = $server->connect_ssh();
 		$keys[$server->id] = read_server_keys($server, $error_string, $ssh, $keys_in_db_assoc);
-		if ($error_string == "") {
-			// Empty error set is stored as null in database
-			$error_string = null;
-		}
 	} catch (Throwable $e) {
-		$error_string .= "Exception while reading keys of {$server->hostname}:\n  " . $e->getMessage() . "\n";
+		unset($keys[$server->id]);
+		$unscanned_servers[$server->id] = true;
+		if ($e instanceof ScanSkippedException) {
+			$error_string .= $e->getMessage() . "\n";
+		} elseif ($ssh === null && $e instanceof SSHException) {
+			// The connection did not come about. That is not a failure of the supervision, and the message is
+			// the one the sync shows as its status, so say what it means here: nothing was looked at.
+			$error_string .= "Not scanned: " . $e->getMessage() . "\n";
+		} else {
+			// The message is shown on the page of this very server, so it needs neither the host name nor
+			// the word "Exception". Where it came from is of use to whoever has to find the cause.
+			// Whatever it was, the keys of this server were not looked at; the same marker as above tells
+			// the readers of this text (server page, "Troubleshoot access") so.
+			$error_string .= "Not scanned: " . $e->getMessage() . "\n";
+			$cause = $e;
+			while ($cause->getPrevious() !== null) $cause = $cause->getPrevious();
+			error_log("Reading external keys of {$server->hostname} failed: " . get_class($e) . ": " . $e->getMessage() . " ({$e->getFile()}:{$e->getLine()})"
+				. ($cause !== $e ? ", caused by " . get_class($cause) . ": " . $cause->getMessage() . " ({$cause->getFile()}:{$cause->getLine()})" : ""));
+		}
+		echo "Keys not read: " . $e->getMessage() . "\n";
 	}
-	if ($error_string !== $server->key_supervision_error) {
-		$server->key_supervision_error = $error_string;
-		$server->update();
-	}
-	if ($ssh != null) {
+	if ($ssh !== null) {
+		// The status file reports the result of this scan, so the object has to know it before the file
+		// is written. It is stored only once, further down: a status file that cannot be written is part
+		// of the stored text, and storing first the one and then the other made the text change twice on
+		// every run.
+		$server->key_supervision_error = ($error_string === "") ? null : $error_string;
 		try {
-			$server->update_status_file($ssh);
+			$status_file_error = $server->update_status_file($ssh);
+			if ($status_file_error !== null) {
+				$error_string .= $status_file_error . "\n";
+			}
 		} catch (Throwable $e) {
 			// ignore - Monitoring will complain if status file is not updated
 		}
+	}
+	// Empty error set is stored as null in database
+	$supervision_error = ($error_string === "") ? null : $error_string;
+	if ($supervision_error !== $stored_error) {
+		$server->key_supervision_error = $supervision_error;
+		$server->update();
+	}
+	if ($ssh !== null) {
 		// Snapshot of sshd configuration and key directory for the "Troubleshoot access" tool. This script
 		// runs every few minutes, so refresh only what has become stale; a sync always refreshes it.
 		ServerHostFacts::collect_and_store($server, $ssh, 'supervision', HOST_FACTS_MAX_AGE);
 	}
+	$server_seconds = microtime(true) - $server_started;
+	if ($server_seconds > SLOW_SERVER_SECONDS) {
+		printf("Slow server: %s took %.1f s\n", $server->hostname, $server_seconds);
+	}
 }
+$scan_seconds = microtime(true) - $run_started;
 
 // Associative array that maps key contents (base64 strings) to a list of ExternalKey objects.
 $found_keys = [];
@@ -97,17 +169,36 @@ foreach ($found_keys as $keydata => $key) {
 }
 
 foreach ($keys_in_db_assoc as $keydata => $key) {
+	// What is known about a server that could not be read in this run stays as it is. Dropping it would
+	// delete the key or its occurrences now and announce the key as new again (with a new "appeared" time)
+	// as soon as the server answers. This is only for servers that were to be scanned in this run: the
+	// occurrences on a server that is no longer in the list are removed like before.
+	$current_occurrences = array_values(array_filter($key->occurrence, function($occurrence) use ($unscanned_servers) {
+		return isset($unscanned_servers[$occurrence->server]);
+	}));
 	if (isset($found_keys[$key->keydata])) {
 		// Keys are already known and also still in use - update occurrences
-		$key->update_occurrences($found_keys[$key->keydata]->occurrence);
-	} elseif ($key->status == 'new') {
+		$current_occurrences = array_merge($current_occurrences, $found_keys[$key->keydata]->occurrence);
+	}
+	if (empty($current_occurrences) && $key->status == 'new') {
 		// Keys in state 'new' that are no longer on any system will be deleted
 		$key->delete();
 	} else {
 		// For other keys not in state 'new' that are no longer on any system, occurrences will be deleted
-		$key->update_occurrences([]);
+		$key->update_occurrences($current_occurrences);
 	}
 }
+
+printf(
+	"===========================================\nSupervision run finished at %s: %d servers in %.1f s (%d scanned, %d not scanned, %d skipped), whole run %.1f s\n",
+	date('c'),
+	count($servers),
+	$scan_seconds,
+	count($keys),
+	count($unscanned_servers),
+	$skipped_servers,
+	microtime(true) - $run_started
+);
 
 /**
  * Parse a line contained in /etc/passwd
@@ -119,10 +210,8 @@ foreach ($keys_in_db_assoc as $keydata => $key) {
  * @return array Information about the given user entry or null if the entry is invalid
  */
 function parse_user_entry(string $line) {
-	// remove trailing line feed, if there is one
-	if (substr($line, -1, 1) == "\n") {
-		$line = substr($line, 0, -1);
-	}
+	// remove trailing line feed (or CR LF), if there is one
+	$line = rtrim($line, "\r\n");
 
 	$fields = explode(':', $line);
 	if (count($fields) != 7) {
@@ -158,6 +247,7 @@ function parse_user_entry(string $line) {
  * @param SSH $connection SSH connection instance to the server
  * @param array $keys_in_db_assoc Known keys, used to check if some keys need to be removed
  * @return array of ssh keys that are active on this server
+ * @throws ScanSkippedException if the sshd configuration cannot be read
  */
 function read_server_keys(Server $server, string &$error_string, SSH $connection, $keys_in_db_assoc) {
 	global $server_dir;
@@ -167,25 +257,55 @@ function read_server_keys(Server $server, string &$error_string, SSH $connection
 	}
 	$user_entries = $connection->file_get_lines("/etc/passwd");
 	$user_entries = array_map('parse_user_entry', $user_entries);
+	// Blank lines, comments and NIS entries ("+::::::") are not accounts: parse_user_entry() returns null
 	$user_entries = array_filter($user_entries, function($entry) {
-		return $entry['active'];
+		return $entry !== null && $entry['active'];
 	});
 
 	$keys = [];
+	// Files that exist but cannot be read: reason => list of account names
+	$unreadable = [];
 	try {
 		foreach ($user_entries as $user) {
 			if ($server->key_scan == 'full' || $user['user'] == 'root') {
 				$path = "{$user['home']}/.ssh/authorized_keys";
-				add_entries($keys, $user['user'], $connection, $path, $error_string, $keys_in_db_assoc);
+				add_entries($keys, $user['user'], $connection, $path, $error_string, $keys_in_db_assoc, $unreadable);
 				$path .= '2';
-				add_entries($keys, $user['user'], $connection, $path, $error_string, $keys_in_db_assoc);
+				add_entries($keys, $user['user'], $connection, $path, $error_string, $keys_in_db_assoc, $unreadable);
 			}
 		}
 	} catch (Exception $e) {
-		throw new Exception("Could not parse external keys in $path:\n  " . $e->getMessage());
+		throw new Exception("Could not parse external keys in $path:\n  " . $e->getMessage(), 0, $e);
 	}
+	$error_string .= describe_unreadable_accounts($unreadable);
 
 	return $keys;
+}
+
+/**
+ * Say in one line per reason which accounts have authorized_keys files that could not be read. On a server
+ * where the sync user may not look into any home directory this used to be two lines per account.
+ * The text depends only on the reasons and the account names (both sorted), so that it stays the same from
+ * run to run as long as nothing changes on the server.
+ *
+ * @param array $unreadable reason (as reported by the target server) => list of account names
+ * @return string The messages, each terminated by a line feed; empty if there is nothing to report
+ */
+function describe_unreadable_accounts(array $unreadable): string {
+	$messages = "";
+	ksort($unreadable, SORT_STRING);
+	foreach ($unreadable as $reason => $accounts) {
+		$accounts = array_values(array_unique($accounts));
+		sort($accounts, SORT_STRING);
+		$count = count($accounts);
+		$listed = implode(", ", array_slice($accounts, 0, MAX_LISTED_ACCOUNTS));
+		if ($count > MAX_LISTED_ACCOUNTS) {
+			$listed .= " and " . ($count - MAX_LISTED_ACCOUNTS) . " more";
+		}
+		$reason = lcfirst($reason);
+		$messages .= "Cannot read ~/.ssh/authorized_keys of $count " . ($count == 1 ? "account" : "accounts") . " ($reason), keys in there are not supervised: $listed\n";
+	}
+	return $messages;
 }
 
 /**
@@ -198,6 +318,7 @@ function read_server_keys(Server $server, string &$error_string, SSH $connection
  *
  * @param SSH $connection SSH connection instance to the server
  * @return bool true if they are active (users can login using keys in authorized_keys), false if they are ignored
+ * @throws ScanSkippedException if a configuration file is missing or may not be read by the sync user
  */
 function external_keys_active($connection) {
 	$authorized_keys_active = null;
@@ -224,7 +345,7 @@ function external_keys_active($connection) {
 	};
 
 	// 1. Process main config file
-	$config_lines = $connection->file_get_lines("/etc/ssh/sshd_config");
+	$config_lines = read_sshd_config_file($connection, "/etc/ssh/sshd_config");
 	$process_lines($config_lines);
 
 	// 2. Process all files in /etc/ssh/sshd_config.d/
@@ -238,9 +359,9 @@ function external_keys_active($connection) {
 				$path = "/etc/ssh/sshd_config.d/" . $file;
 				echo "Reading config file $path\n";
 				try {
-					$lines = $connection->file_get_lines($path);
+					$lines = read_sshd_config_file($connection, $path);
 					$process_lines($lines);
-				} catch (SSHException $e) {
+				} catch (Exception $e) {
 					echo "Error reading config file $path: {$e->getMessage()}\n";
 					throw $e;
 				}
@@ -260,6 +381,92 @@ function external_keys_active($connection) {
 }
 
 /**
+ * Read a file of the sshd configuration. Without it there is no telling whether sshd looks at
+ * ~/.ssh/authorized_keys at all, so the scan of the server cannot go on. The usual reason is that the file
+ * is only readable for root (mode 0600, the default on RHEL-like systems); say that, and what to do about
+ * it, instead of "Could not read file".
+ *
+ * @param SSH $connection SSH connection instance to the server
+ * @param string $path Full path of the configuration file (a fixed path or a name listed on the server)
+ * @return array The lines of the file
+ * @throws ScanSkippedException if the file is missing or may not be read by the sync user
+ * @throws SSHException if reading failed for another reason
+ */
+function read_sshd_config_file(SSH $connection, string $path): array {
+	try {
+		return $connection->file_get_lines($path);
+	} catch (SSHException $e) {
+		$escaped_path = escapeshellarg($path);
+		try {
+			$state = trim($connection->exec("if [ ! -e $escaped_path ]; then echo missing; elif [ ! -r $escaped_path ]; then echo unreadable; else echo readable; fi 2>/dev/null"));
+		} catch (SSHException $e2) {
+			throw $e;
+		}
+		throw sshd_config_failure($path, $state, $e);
+	}
+}
+
+/**
+ * Choose the message for an sshd configuration file that could not be read.
+ *
+ * @param string $path Full path of the configuration file
+ * @param string $state What the target server says about the file: "unreadable", "missing" or anything else
+ * @param SSHException $cause The failure of the attempt to read the file
+ * @return Exception What to throw: a ScanSkippedException with a complete explanation, or $cause itself if
+ *                   the state of the file does not explain the failure
+ */
+function sshd_config_failure(string $path, string $state, SSHException $cause): Exception {
+	$consequence = "so the supervision cannot tell whether sshd honours ~/.ssh/authorized_keys on this server";
+	if ($state === 'unreadable') {
+		return new ScanSkippedException(
+			"Not scanned: the keys-sync user is not allowed to read $path, $consequence. "
+			. "Give that user read access to the file (an ACL entry for keys-sync, or mode 0644), or set the key scan of this server to off.",
+			0, $cause
+		);
+	} elseif ($state === 'missing') {
+		return new ScanSkippedException(
+			"Not scanned: $path does not exist or the keys-sync user cannot see it (some systems keep it "
+			. "in /usr/etc/ssh), $consequence.",
+			0, $cause
+		);
+	}
+	return $cause;
+}
+
+/**
+ * Take an authorized_keys line apart the way sshd reads it: leading blanks are skipped, fields are separated
+ * by spaces or tabs, a CR at the end (file edited on Windows) does not belong to the line.
+ *
+ * @param string $line One line of the file, without the line feed
+ * @return array|string|null null for an empty line or a comment; for a key an associative array with the
+ *                           fields type, key and comment; otherwise a string that says what is wrong with
+ *                           the line (to be completed to "Line N in <file> <string>")
+ */
+function parse_authorized_keys_line(string $line) {
+	$text = trim($line, " \t\r");
+	if ($text === '' || $text[0] === '#') {
+		return null;
+	}
+	// Optional options (no blanks outside of double quotes), key type, base64 key, optional comment.
+	// "sk-" types are keys kept on a FIDO token.
+	$pattern = '%^(?:(?:[^ \t"]|"(?:[^"\\\\]|\\\\+[^\\\\])*")+[ \t]+)?((?:sk-)?(?:ssh|ecdsa)-[^ \t]+)[ \t]+([a-zA-Z0-9+/=]+)(?:[ \t]+(.*))?$%';
+	if (!preg_match($pattern, $text, $matches)) {
+		return "has an invalid format.";
+	}
+	if (strlen($matches[1]) > MAX_KEY_TYPE_LENGTH) {
+		// The type would not fit into the database. A shortened type would be a wrong one, so the key is
+		// reported instead of recorded.
+		$type = substr($matches[1], 0, 60);
+		return "has a key of type $type, which is not supported: the key is not supervised.";
+	}
+	return [
+		'type' => $matches[1],
+		'key' => $matches[2],
+		'comment' => $matches[3] ?? "",
+	];
+}
+
+/**
  * Scan for keys that are contained in an authorized_keys file and add them to
  * the array of key entries.
  *
@@ -269,12 +476,17 @@ function external_keys_active($connection) {
  * @param string $filename Name of the authorized_keys file to scan (If it does not exist, it is ignored)
  * @param string &$error_string Reference to a string variable where error messages are appended
  * @param array $keys_in_db_assoc Known keys, used to check if some keys need to be removed
+ * @param array &$unreadable Reference to an array (reason => list of account names) that collects the accounts
+ *                           whose file exists but cannot be read
  */
-function add_entries(array &$entries, string $user, SSH $ssh, string $filename, string &$error_string, $keys_in_db_assoc) {
+function add_entries(array &$entries, string $user, SSH $ssh, string $filename, string &$error_string, $keys_in_db_assoc, array &$unreadable) {
 	try {
 		$lines = $ssh->file_get_lines($filename);
 	} catch (SSHException $e) {
-		check_missing_file($ssh, $filename, $error_string);
+		$reason = check_missing_file($ssh, $filename, $error_string);
+		if ($reason !== null) {
+			$unreadable[$reason][] = $user;
+		}
 		return;
 	}
 	// Use the 'test' shell command to check for writability.
@@ -286,31 +498,25 @@ function add_entries(array &$entries, string $user, SSH $ssh, string $filename, 
 	}
 	$file_modified = false;
 	$new_filecontent = '';
-	$line_num = 1;
 	$removal_log = '';
-	foreach ($lines as $line) {
+	foreach ($lines as $index => $line) {
+		// The number of the line in the file as it is on the server, also after a line has been dropped
+		$line_num = $index + 1;
 		$keep_line = true; // Set to false, if line needs to be deleted
-		// ignore empty lines and comments
-		if (trim($line) !== '' && substr($line, 0, 1) !== '#') {
-			if (preg_match('%^(([^ "]|"([^"\\\\]|\\\\+[^\\\\])*")+ )?((ssh|ecdsa)-[^ ]+) ([a-zA-Z0-9+/=]+)( (.*))?$%', $line, $matches)) {
-				$entry = [
-					'user' => $user,
-					'type' => $matches[4],
-					'key' => $matches[6],
-					'comment' => $matches[8] ?? "",
-				];
-				if (isset($keys_in_db_assoc[$entry['key']]) && $keys_in_db_assoc[$entry['key']]->status == 'denied') {
-					$keep_line = false;
-					$removal_log .= date("c"). " $filename: Removed key with comment {$entry['comment']}\n";
-				}
-				$entries[] = $entry;
-			} else {
-				$error_string .= "Line $line_num in $filename has an invalid format.\n";
+		$parsed = parse_authorized_keys_line($line);
+		if (is_array($parsed)) {
+			$entry = ['user' => $user] + $parsed;
+			if (isset($keys_in_db_assoc[$entry['key']]) && $keys_in_db_assoc[$entry['key']]->status == 'denied') {
+				$keep_line = false;
+				$removal_log .= date("c"). " $filename: Removed key with comment {$entry['comment']}\n";
 			}
+			$entries[] = $entry;
+		} elseif (is_string($parsed)) {
+			$error_string .= "Line $line_num in $filename $parsed\n";
 		}
 		if ($keep_line) {
+			// The line goes back exactly as it was read (indentation, CR), only the parsing is tolerant
 			$new_filecontent .= "$line\n";
-			$line_num++;
 		} else {
 			$file_modified = true;
 		}
@@ -327,11 +533,15 @@ function add_entries(array &$entries, string $user, SSH $ssh, string $filename, 
 
 /**
  * Check if the specified file is actually non-existent (in which case nothing happens)
- * If the file is instead not accessible because of permissions, an error message will be appended to $error_string
+ * If the file is instead not accessible, for example because of permissions, the reason is returned, so that
+ * the caller can report all such accounts of a server in one message.
+ * If the check itself fails, an error message will be appended to $error_string
  *
  * @param SSH $ssh The ssh connection instance to the target server
  * @param string $filename Name of the authorized_keys file to scan
  * @param string &$error_string Reference to a string variable where error messages are appended
+ * @return string|null The reason why the file cannot be read as the target server reports it (like
+ *                     "Permission denied"), null if the file does not exist or the check failed
  */
 function check_missing_file(SSH $ssh, string $filename, string &$error_string) {
 	try {
@@ -340,7 +550,7 @@ function check_missing_file(SSH $ssh, string $filename, string &$error_string) {
 		if (preg_match("%: ([^:]+)\n\$%", $stderr_output, $matches)) {
 			$err = $matches[1];
 			if ($err !== "No such file or directory") {
-				$error_string .= "Could not read $filename: $err\n";
+				return $err;
 			}
 		} else if ($stderr_output === "") {
 			$error_string .= "Failed to check if $filename exists: Got no error message\n";
@@ -350,6 +560,7 @@ function check_missing_file(SSH $ssh, string $filename, string &$error_string) {
 	} catch (SSHException $e) {
 		$error_string .= "Failed to check if $filename exists: {$e->getMessage()}\n";
 	}
+	return null;
 }
 
 /**

@@ -76,12 +76,24 @@ class SSH {
 		string $privkey_file_path,
 		?string &$host_key
 	): SSH {
+		$ssh = null;
 		try {
 			$ssh = self::build_connection($host, $port, $jumphosts);
 			$ssh->connection->setKeepAlive(30);
 			$received_key = $ssh->connection->getServerPublicHostKey();
-		} catch(SSHException | ErrorException $e) {
-			throw new SSHException("SSH connection failed");
+		} catch(Throwable $e) {
+			// Warnings (name lookup, refused or timed out connection) arrive as ErrorException, the SSH
+			// library reports the rest (no banner, connection closed, no common algorithm) with its own
+			// exception classes
+			$reason = self::describe_connect_failure($e, $host, $port);
+			if (!empty($jumphosts) && $reason != "SSH connection failed: connection timed out" && $reason != "SSH connection failed: no common algorithms") {
+				// The other end of the socket is the ssh process that builds the tunnel. When that ends,
+				// it looks like a server that hangs up; what it said is the actual reason.
+				$stderr = ($ssh !== null && $ssh->jump_cmd_stderr !== null) ? self::read_available($ssh->jump_cmd_stderr) : '';
+				if ($stderr !== '') error_log("Tunnel to $host:$port: ".$stderr);
+				$reason = "The tunnel connection via jumphost(s) failed";
+			}
+			throw new SSHException($reason);
 		}
 		if ($received_key === false) {
 			$err = "Could not receive host key from target server";
@@ -92,16 +104,76 @@ class SSH {
 				}
 			}
 			throw new SSHException($err);
-		} else if ($host_key === null || $host_key === "") {
-			$host_key = $received_key;
-		} else if ($host_key != $received_key) {
+		} else if ($host_key !== null && $host_key !== "" && $host_key != $received_key) {
 			throw new SSHException("SSH host key verification failed");
 		}
-		$key = PublicKeyLoader::load(file_get_contents("config/keys-sync"));
-		if (!$ssh->connection->login($username, $key)) {
+		try {
+			$key = PublicKeyLoader::load(file_get_contents($privkey_file_path));
+		} catch(Throwable $e) {
+			error_log("Could not load the sync key $privkey_file_path: ".$e->getMessage());
+			throw new SSHException("Could not read the private sync key");
+		}
+		try {
+			$logged_in = $ssh->connection->login($username, $key);
+		} catch(Throwable $e) {
+			error_log("SSH login at $host failed: ".get_class($e).": ".$e->getMessage());
+			throw new SSHException("SSH connection failed during login");
+		}
+		if (!$logged_in) {
 			throw new SSHException("SSH authentication failed");
 		}
+		// Only a server that accepted the sync key gets its host key remembered
+		if ($host_key === null || $host_key === "") {
+			$host_key = $received_key;
+		}
 		return $ssh;
+	}
+
+	/**
+	 * Say why a connection could not be established. The result is used as sync status and logged as an
+	 * event whenever it changes, so it is one of a few fixed texts; the details go to the error log.
+	 *
+	 * @param Throwable $e what the connection attempt ended with
+	 * @param string $host host that was connected to
+	 * @param int $port port that was connected to
+	 * @return string status message
+	 */
+	private static function describe_connect_failure(Throwable $e, string $host, int $port): string {
+		error_log("SSH connection to $host:$port failed: ".get_class($e).": ".$e->getMessage());
+		// The warnings quote the host name, which must not be mistaken for the cause
+		$detail = preg_replace('/(?<![A-Za-z0-9.-])'.preg_quote($host, '/').'(?![A-Za-z0-9.-])/i', '', $e->getMessage());
+		if(preg_match('/getaddrinfo|name or service not known|name resolution|no address associated/i', $detail)) {
+			return "SSH connection failed: host name does not resolve";
+		} elseif(preg_match('/timed out|timeout/i', $detail)) {
+			return "SSH connection failed: connection timed out";
+		} elseif(preg_match('/refused/i', $detail)) {
+			return "SSH connection failed: connection refused";
+		} elseif(preg_match('/no route to host|unreachable/i', $detail)) {
+			return "SSH connection failed: host unreachable";
+		} elseif($e instanceof \phpseclib3\Exception\NoSupportedAlgorithmsException) {
+			return "SSH connection failed: no common algorithms";
+		} elseif(preg_match('/identification string|banner|connected to an SSH server/i', $detail)) {
+			return "SSH connection failed: no SSH server answered";
+		}
+		return "SSH connection failed";
+	}
+
+	/**
+	 * Read what a stream holds right now, without waiting for more, as one line of printable text.
+	 * For output of the tunnel command, which comes from other machines.
+	 *
+	 * @param resource $stream stream to read from
+	 * @return string at most 500 characters
+	 */
+	private static function read_available($stream): string {
+		try {
+			stream_set_blocking($stream, false);
+			$text = (string)fread($stream, 2000);
+		} catch(Throwable $e) {
+			return '';
+		}
+		$text = trim(preg_replace('/[^\x20-\x7e]+/', ' ', $text));
+		return substr($text, 0, 500);
 	}
 
 	/**
@@ -116,7 +188,7 @@ class SSH {
 		if (empty($jumphosts)) {
 			return new SSH(new SFTP($host, $port));
 		}
-		$fix_options = "-o StrictHostKeyChecking=off -o UserKnownHostsFile=/dev/null -i config/keys-sync";
+		$fix_options = "-o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=off -o UserKnownHostsFile=/dev/null -i config/keys-sync";
 		$jumphosts[] = [
 			"user" => "keys-sync",
 			"host" => $host,

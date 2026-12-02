@@ -119,14 +119,68 @@ require('sync-common.php');
 dlog("Daemon started");
 
 $sync_procs = array();
+// Server each running sync process works on, by the same keys as $sync_procs
+$sync_servers = array();
 define('MAX_PROCS', 20);
 $active_user = User::get_keys_sync_user();
+
+// Requests that a previous daemon had started when it was stopped would otherwise stay "in progress" for
+// ever: never run again, shown as pending on the server page, and blocking new requests for that account
+SyncDaemonStatus::heartbeat(true);
+$last_heartbeat = time();
+$recovered = $sync_request_dir->reset_in_progress();
+if($recovered > 0) dlog("Picked up {$recovered} sync request(s) left in progress by a previous run");
 
 // Primary loop
 while(is_null($signal)) {
 	try {
+		if(time() - $last_heartbeat >= SyncDaemonStatus::HEARTBEAT_INTERVAL) {
+			// The pages tell from this that the daemon is running. A note that cannot be written is tried
+			// again later and must not keep the requests below from being run.
+			$last_heartbeat = time();
+			try {
+				SyncDaemonStatus::heartbeat();
+			} catch(mysqli_sql_exception $e) {
+				if($e->getMessage() == 'MySQL server has gone away') throw $e;
+				dlog("Could not note the sign of life: ".$e->getMessage());
+			}
+		}
 		$reqs = $sync_request_dir->list_pending_sync_requests();
+		$requests_per_server = array_count_values(array_map(function($req) { return $req->server_id; }, $reqs));
+		// Servers whose requests were dealt with in this round, started or not
+		$handled_servers = array();
 		foreach($reqs as $req) {
+			if(count($sync_procs) >= MAX_PROCS) break;
+			// One sync per server at a time: two of them would write the same files and report over each
+			// other. The request stays pending and is taken up when the running one has finished.
+			if(in_array($req->server_id, $sync_servers) || isset($handled_servers[$req->server_id])) continue;
+			$handled_servers[$req->server_id] = true;
+			try {
+				if($requests_per_server[$req->server_id] > 1) {
+					// A change that concerns many accounts queues a request for each of them. Run one after
+					// the other, each would connect on its own; one sync of the whole server does them all,
+					// and it starts after every one of them was queued.
+					// Widened first and the others removed after: whatever happens in between, a request that
+					// covers them all is left.
+					if(!is_null($req->account_name)) {
+						$req->account_name = null;
+						$req->update();
+					}
+					foreach($reqs as $other) {
+						if($other->server_id == $req->server_id && $other->id != $req->id) {
+							$sync_request_dir->delete_sync_request($other);
+						}
+					}
+				}
+				$req->set_in_progress();
+			} catch(mysqli_sql_exception $e) {
+				throw $e;
+			} catch(Exception $e) {
+				// Removed since it was listed, for instance by a sync that somebody ran by hand, or
+				// together with its server. What is left for that server is seen in the next round.
+				dlog("Sync request {$req->id} is gone, skipping");
+				continue;
+			}
 			$args = array();
 			$args[] = '--id';
 			$args[] = $req->server_id;
@@ -134,10 +188,9 @@ while(is_null($signal)) {
 				$args[] = '--user';
 				$args[] = $req->account_name;
 			}
-			if(count($sync_procs) > MAX_PROCS) break;
-			$req->set_in_progress();
 			dlog("Sync process spawning for: {$req->server_id}/{$req->account_name}");
 			$sync_procs[] = new SyncProcess(__DIR__.'/sync.php', $args, $req);
+			$sync_servers[array_key_last($sync_procs)] = $req->server_id;
 		}
 	} catch(mysqli_sql_exception $e) {
 		if($e->getMessage() == 'MySQL server has gone away') {
@@ -153,18 +206,27 @@ while(is_null($signal)) {
 					sleep(5);
 				}
 			}
+		} else {
+			dlog("Database error: ".$e->getMessage());
 		}
 	}
-	foreach($sync_procs as $ref => &$sync_proc) {
-		$data = $sync_proc->get_data();
-		$sync_proc->finish();
-		if(!empty($data)) {
-			dlog($data['output']);
-			unset($sync_proc);
-			unset($sync_procs[$ref]);
+	// Every process is looked at in passing. Waiting for one of them would keep requests that came in
+	// meanwhile (somebody pressing "Sync now") from being started until the slowest sync has ended.
+	foreach(array_keys($sync_procs) as $ref) {
+		try {
+			if(!$sync_procs[$ref]->poll()) continue;
+			$sync_procs[$ref]->finish();
+			dlog($sync_procs[$ref]->get_output());
+		} catch(mysqli_sql_exception $e) {
+			// Looked at again in the next round, with the connection that the code above re-establishes
+			dlog("Could not finish sync process: ".$e->getMessage());
+			continue;
 		}
+		unset($sync_procs[$ref]);
+		unset($sync_servers[$ref]);
 	}
-	sleep(1);
+	// Poll quickly while something is going on, so that a queued request starts within a moment
+	usleep(empty($sync_procs) ? 1000000 : 250000);
 }
 dlog("Received exit signal");
 

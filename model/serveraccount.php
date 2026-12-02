@@ -450,8 +450,11 @@ class ServerAccount extends Entity {
 	* @return boolean true if a sync is pending
 	*/
 	public function sync_is_pending() {
-		$stmt = $this->database->prepare("SELECT * FROM sync_request WHERE server_id = ? AND (account_name = ? OR account_name IS NULL) ORDER BY account_name");
-		$stmt->bind_param('ds', $this->server_id, $this->name);
+		// A retry scheduled for later after a failed sync is not a sync that is about to happen; the page
+		// would wait for it and show "Pending" for half an hour. Same rule as Server::list_sync_requests().
+		$stmt = $this->database->prepare("SELECT * FROM sync_request WHERE server_id = ? AND (account_name = ? OR account_name IS NULL) AND (execution_time IS NULL OR execution_time <= ?) ORDER BY account_name");
+		$curdate = date("Y-m-d H:i:s");
+		$stmt->bind_param('dss', $this->server_id, $this->name, $curdate);
 		$stmt->execute();
 		$result = $stmt->get_result();
 		return $result->num_rows > 0;

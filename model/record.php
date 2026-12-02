@@ -37,6 +37,16 @@ abstract class Record {
 	*/
 	protected $data;
 	/**
+	* The values of the fields as they were last read from (or written to) the database. update() uses
+	* this to tell the fields that this object changed from fields that merely went stale because another
+	* process changed the row in the meantime.
+	*/
+	protected $loaded;
+	/**
+	* Names (as keys) of the fields that were explicitly assigned since the last update()
+	*/
+	protected $assigned;
+	/**
 	* Defines the database table that these records are stored in
 	*/
 	protected $table;
@@ -56,8 +66,11 @@ abstract class Record {
 		$this->active_user = &$active_user;
 		$this->id = $id;
 		$this->data = array();
+		$this->loaded = array();
+		$this->assigned = array();
 		foreach($preload_data as $field => $value) {
 			$this->data[$field] = $value;
+			$this->loaded[$field] = $value;
 		}
 		if(is_null($this->id)) $this->dirty = true;
 	}
@@ -89,8 +102,9 @@ abstract class Record {
 			$data = $result->fetch_assoc();
 			// Populate data array for fields we do not already have a value for
 			foreach($data as $f => $v) {
-				if(!isset($this->data[$f])) {
+				if(!array_key_exists($f, $this->data)) {
 					$this->data[$f] = $v;
+					$this->loaded[$f] = $v;
 				}
 			}
 			$stmt->close();
@@ -109,12 +123,17 @@ abstract class Record {
 	*/
 	public function __set($field, $value) {
 		$this->data[$field] = $value;
+		$this->assigned[$field] = true;
 		$this->dirty = true;
 		if($field == $this->idfield) $this->id = $value;
 	}
 
 	/**
-	* Update the database with all fields that have been modified.
+	* Update the database with all fields that have been modified through this object.
+	* Only fields that were assigned, or whose value differs from what this object read from the database,
+	* are written. A field that this object never touched is left alone even if the row has changed in the
+	* meantime: a long-running job must not write its old copy of a row over what another process stored
+	* (sync status, host key, settings changed by an administrator). Such fields are refreshed instead.
 	* @return array of StdClass detailing actual updates that were applied
 	* @throws UniqueKeyViolationException if the update violated a unique key on the table
 	*/
@@ -132,7 +151,19 @@ abstract class Record {
 		$values = array();
 		$types = '';
 		foreach($row as $field => $value) {
-			if(array_key_exists($field, $this->data) && $this->data[$field] != $value) {
+			if(!array_key_exists($field, $this->data)) continue;
+			// Modified here: assigned explicitly, never read from the database, or changed in place
+			// (__get returns a reference, so a value can change without passing through __set)
+			$modified = isset($this->assigned[$field])
+				|| !array_key_exists($field, $this->loaded)
+				|| $this->data[$field] != $this->loaded[$field];
+			if(!$modified) {
+				// Not ours to write; take over whatever is in the database now
+				$this->data[$field] = $value;
+				$this->loaded[$field] = $value;
+				continue;
+			}
+			if($this->data[$field] != $value) {
 				$update = new StdClass;
 				$update->field = $field;
 				$update->old_value = $value;
@@ -167,6 +198,10 @@ abstract class Record {
 				throw $e;
 			}
 		}
+		foreach($row as $field => $value) {
+			if(array_key_exists($field, $this->data)) $this->loaded[$field] = $this->data[$field];
+		}
+		$this->assigned = array();
 		$this->dirty = false;
 		return $updates;
 	}

@@ -65,8 +65,8 @@ class SyncProcess {
 	private $handle;
 	private $pipes;
 	private $finished = false;
-	private $output;
-	private $errors;
+	private $output = '';
+	private $errors = '';
 	private $request;
 	private $exit_status;
 
@@ -93,7 +93,11 @@ class SyncProcess {
 				$commandline = '/usr/bin/timeout -t 60 '.$command.' '.implode(' ', array_map('escapeshellarg', $args));
 				break;
 			default:
-				$commandline = '/usr/bin/timeout 60s '.$command.' '.implode(' ', array_map('escapeshellarg', $args));
+				// The status of the sync process itself is what counts: one that was told to stop but finished its
+				// work, or reported the timeout itself, has not failed. After connecting, a sync does not let
+				// itself be stopped half way; one that still has not ended four minutes later hangs and is
+				// killed, which is then reported as an internal error and tried again.
+				$commandline = '/usr/bin/timeout --preserve-status -k 240s 60s '.$command.' '.implode(' ', array_map('escapeshellarg', $args));
 		}
 
 		$this->handle = proc_open($commandline, $descriptorspec, $this->pipes);
@@ -102,28 +106,63 @@ class SyncProcess {
 	}
 
 	/**
-	* Get data from the child process
-	* @return string output from the child process
+	* Take what the child process has written so far and see whether it has ended. Never waits: the daemon
+	* looks after many of these at once, and one slow sync must not hold up the others or new requests.
+	* @return bool true if the process has ended; its output and exit status are then available
+	*/
+	public function poll() {
+		if($this->finished) return true;
+		$this->output .= $this->read_available($this->pipes[1]);
+		$this->errors .= $this->read_available($this->pipes[2]);
+		$status = proc_get_status($this->handle);
+		if($status['running']) return false;
+		// What it wrote between the read above and its end
+		$this->output .= $this->read_available($this->pipes[1]);
+		$this->errors .= $this->read_available($this->pipes[2]);
+		// The exit code is only reported by the first status call after the end, proc_close() no longer has it
+		$this->exit_status = $status['exitcode'];
+		foreach($this->pipes as $pipe) {
+			fclose($pipe);
+		}
+		proc_close($this->handle);
+		unset($this->handle);
+		if($this->errors) {
+			// Kept together with the regular output: the error log lines say why, the output says
+			// for which server and when
+			$this->output .= $this->errors;
+		}
+		$this->finished = true;
+		return true;
+	}
+
+	private function read_available($pipe) {
+		$data = '';
+		while(($chunk = fread($pipe, 8192)) !== false && $chunk !== '') {
+			$data .= $chunk;
+		}
+		return $data;
+	}
+
+	/**
+	* Wait for the child process to end and get its output.
+	* @return array with 'done' and the 'output' of the child process
 	*/
 	public function get_data() {
-		if(isset($this->handle) && is_resource($this->handle)) {
-			if (!$this->finished) {
-				$data = read_streams([$this->pipes[1], $this->pipes[2]]);
-				$this->output = $data[0];
-				$this->errors = $data[1];
-				$this->finished = true;
-			}
-			foreach($this->pipes as $ref => $pipe) {
-				fclose($this->pipes[$ref]);
-			}
-			$this->exit_status = proc_close($this->handle);
-			unset($this->handle);
-			if($this->errors) {
-				echo $this->errors;
-				$this->output = '';
-			}
-			return array('done' => true, 'output' => $this->output);
+		while(!$this->poll()) {
+			$read = array($this->pipes[1], $this->pipes[2]);
+			$write = null;
+			$except = null;
+			// Returns as soon as there is output or a pipe was closed, at the latest after 200 ms
+			stream_select($read, $write, $except, 0, 200000);
 		}
+		return array('done' => true, 'output' => $this->output);
+	}
+
+	/**
+	* @return string what the child process has written, once it has ended
+	*/
+	public function get_output() {
+		return $this->output;
 	}
 
 	/**
@@ -139,7 +178,6 @@ class SyncProcess {
 				$server = $server_dir->get_server_by_id($this->request->server_id);
 				$server->sync_report('sync failure', "Internal error during sync");
 				$server->reschedule_sync_request();
-				$server->update();
 			}
 			$sync_request_dir->delete_sync_request($this->request);
 		}

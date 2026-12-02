@@ -1538,7 +1538,7 @@ class AccessTroubleshooter {
 		if(!$found) {
 			if($this->server->key_scan == 'off' || ($this->server->key_scan == 'rootonly' && $this->login !== 'root')) {
 				$this->outside[] = array('SKA does not scan the ', array('code' => 'authorized_keys'), ' files of this account (key scan setting of the server), so it cannot say whether the key is in one of them.');
-			} elseif(!is_null($this->server->key_supervision_error) && strpos($this->server->key_supervision_error, '/.ssh/authorized_keys') !== false) {
+			} elseif(!is_null($this->server->key_supervision_error) && (strpos($this->server->key_supervision_error, '/.ssh/authorized_keys') !== false || strncmp($this->server->key_supervision_error, 'Not scanned:', 12) === 0)) {
 				$this->outside[] = array('SKA could not read all ', array('code' => 'authorized_keys'), ' files on this server (see the ', array('url' => '/servers/'.urlencode($this->server->hostname), 'text' => 'server page'), '), so it cannot rule out that the key is in one of them.');
 			} elseif(count($wanted) > 0) {
 				$this->outside[] = array('The scan for external keys found none of the examined keys in the home directory of ', array('code' => $this->login), '.');

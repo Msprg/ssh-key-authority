@@ -564,29 +564,47 @@ class Server extends Record {
 	 * This function also performs ip address and host key collision checks.
 	 * If turned on in settings, it also does hostname verification.
 	 *
+	 * What is stored on the way is the resolved address and, after a successful login, a host key seen for
+	 * the first time. Nothing else of this object is written: the caller may have loaded it long ago.
+	 *
 	 * @return SSH The connection instance
 	 * @throws SSHException If the connection fails for some reason
 	 */
 	public function connect_ssh(): SSH {
-		global $config, $server_dir;
-
-		$this->ip_address = gethostbyname($this->hostname);
-		$this->update();
-
-		// IP address check
-		$matching_servers = $server_dir->list_servers(array(), array(
-			'ip_address' => $this->ip_address,
-			'port' => $this->port,
-			'key_management' => array('keys'),
-			'jumphosts' => $this->jumphosts)
-		);
-		if(count($matching_servers) > 1) {
-			throw new SSHException("Multiple hosts with same IP address");
-		}
+		global $config;
 
 		$parsed_jumphosts = $this->parse_jumphosts();
 		$host_alias = $parsed_jumphosts["host_alias"];
 		$jumphosts = $parsed_jumphosts["jumphosts"];
+
+		// gethostbyname() returns its argument when the lookup fails. That is not an address and must not be
+		// stored as one; the stored address is kept and the connection attempt reports the failure.
+		$resolved = gethostbyname($this->hostname);
+		$lookup_ok = filter_var($resolved, FILTER_VALIDATE_IP) !== false;
+		if($lookup_ok && $resolved != $this->ip_address) {
+			$this->ip_address = $resolved;
+			$this->update();
+		} elseif(!$lookup_ok && !is_null($this->ip_address)) {
+			// An address from an earlier lookup would keep taking part in the checks of other servers
+			$this->ip_address = null;
+			$this->update();
+		}
+
+		// IP address check
+		if($lookup_ok) {
+			$others = $this->list_colliding_servers(array('ip_address' => $resolved, 'port' => $this->port, 'jumphosts' => $this->jumphosts));
+			if(!empty($others)) {
+				$this->resync_colliding_servers($others);
+				throw new SSHException("Multiple hosts with same IP address: ".self::describe_servers($others));
+			}
+		}
+
+		// The key is handed over as a copy. A key seen for the first time is only stored after the server
+		// let us in and the key turned out not to belong to another server already.
+		// It is read now rather than taken from this object, which may be minutes old: a key that was
+		// recorded or cleared in the meantime is the one that counts.
+		$stored_host_key = $this->get_stored_host_key();
+		$host_key = $stored_host_key;
 		$connection = SSH::connect_with_pubkey(
 			$host_alias ?? $this->hostname,
 			$this->port,
@@ -594,16 +612,22 @@ class Server extends Record {
 			'keys-sync',
 			'config/keys-sync.pub',
 			'config/keys-sync',
-			$this->host_key
+			$host_key
 		);
-		$this->update(); // fingerprint might have changed
 
 		// Check for host key collisions
-		if($this->host_key != "" && (!isset($config['security']) || !isset($config['security']['host_key_collision_protection']) || $config['security']['host_key_collision_protection'] == 1)) {
-			$matching_servers = $server_dir->list_servers(array(), array('host_key' => $this->host_key, 'key_management' => array('keys')));
-			if(count($matching_servers) > 1) {
-				throw new SSHException("Multiple hosts with same host key.");
+		if($host_key != "" && (!isset($config['security']) || !isset($config['security']['host_key_collision_protection']) || $config['security']['host_key_collision_protection'] == 1)) {
+			$others = $this->list_colliding_servers(array('host_key' => $host_key));
+			if(!empty($others)) {
+				// With a key seen for the first time, only this server is refused: the others had the key
+				// before and keep working, and nothing is stored that would make them collide
+				if($stored_host_key != "") $this->resync_colliding_servers($others);
+				throw new SSHException("Multiple hosts with same host key: ".self::describe_servers($others));
 			}
+		}
+		if($host_key != $stored_host_key) {
+			$this->host_key = $host_key;
+			$this->update();
 		}
 
 		// hostname verification
@@ -633,6 +657,79 @@ class Server extends Record {
 		}
 
 		return $connection;
+	}
+
+	/**
+	 * @return string|null the host key on record for this server at this moment
+	 */
+	private function get_stored_host_key() {
+		$stmt = $this->database->prepare("SELECT host_key FROM server WHERE id = ?");
+		$stmt->bind_param('d', $this->id);
+		$stmt->execute();
+		$row = $stmt->get_result()->fetch_row();
+		$stmt->close();
+		return $row ? $row[0] : null;
+	}
+
+	/**
+	 * List the other servers managed by SSH Key Authority that match the given address or host key.
+	 * A decommissioned server is compared with them as well: cleaning it up would remove the key files of
+	 * a managed server that is the same machine under another name.
+	 *
+	 * @param array $filter field/value pairs as understood by ServerDirectory::list_servers()
+	 * @return Server[] servers other than this one
+	 */
+	private function list_colliding_servers(array $filter) {
+		global $server_dir;
+		foreach($filter as $value) {
+			// list_servers() ignores a null filter value, which would make every server a match
+			if(is_null($value)) return array();
+		}
+		$filter['key_management'] = array('keys');
+		$others = array();
+		foreach($server_dir->list_servers(array(), $filter) as $server) {
+			if($server->id != $this->id) $others[] = $server;
+		}
+		return $others;
+	}
+
+	/**
+	 * A collision concerns every server involved, but only the one being connected to learns about it.
+	 * Have the others synced as well, so that their status does not keep saying "Synced successfully"
+	 * while no sync to them can succeed any more. A server that is failing already has a retry scheduled
+	 * and is left alone, so this queues at most one sync per server.
+	 *
+	 * @param Server[] $others the servers this one collides with
+	 */
+	private function resync_colliding_servers(array $others) {
+		if($this->key_management != 'keys') return;
+		foreach($others as $other) {
+			if(!$other->has_sync_request()) $other->sync_access();
+		}
+	}
+
+	/**
+	 * @param Server[] $servers
+	 * @return string host names for a status message, shortened if there are many
+	 */
+	private static function describe_servers(array $servers) {
+		$names = array_map(function($server) { return $server->hostname; }, $servers);
+		sort($names);
+		$text = implode(', ', array_slice($names, 0, 2));
+		if(count($names) > 2) $text .= ' and '.(count($names) - 2).' more';
+		return $text;
+	}
+
+	/**
+	 * @return bool true if a sync of this server is queued, running or scheduled for later
+	 */
+	public function has_sync_request() {
+		$stmt = $this->database->prepare("SELECT COUNT(*) FROM sync_request WHERE server_id = ?");
+		$stmt->bind_param('d', $this->id);
+		$stmt->execute();
+		list($count) = $stmt->get_result()->fetch_row();
+		$stmt->close();
+		return $count > 0;
 	}
 
 	/**
@@ -683,7 +780,12 @@ class Server extends Record {
 	public function reschedule_sync_request() {
 		global $sync_request_dir;
 
-		$this->delete_all_sync_requests();
+		// The retry replaces the request that just failed and an earlier retry. A request that is still
+		// waiting was made for a change the failed sync may not have seen; it stays and runs next.
+		$stmt = $this->database->prepare("DELETE FROM sync_request WHERE server_id = ? AND (processing <> 0 OR execution_time IS NOT NULL)");
+		$stmt->bind_param('d', $this->id);
+		$stmt->execute();
+		$stmt->close();
 		$req = new SyncRequest();
 		$req->server_id = $this->id;
 		$req->execution_time = date("Y-m-d H:i:s", time() + 30 * 60);
@@ -694,7 +796,11 @@ class Server extends Record {
 	 * Places status information in the file given by $config['monitoring']['status_file_path'] on this server.
 	 * The current sync status and the result of external key supervision are included in this file.
 	 *
+	 * A file that cannot be written is not a reason to fail the caller, and it is not stored as a supervision
+	 * error here: that made the stored error change back and forth on every supervision run.
+	 *
 	 * @param SSH $connection The ssh connection instance to this server
+	 * @return string|null what went wrong, or null if the file was written
 	 */
 	public function update_status_file(SSH $connection) {
 		global $config;
@@ -728,9 +834,9 @@ class Server extends Record {
 		try {
 			$connection->file_put_contents($filename, $file_content);
 		} catch (SSHException $e) {
-			$this->key_supervision_error .= "Could not save status info in {$filename}: {$e->getMessage()}\n";
-			$this->update();
+			return "Could not save status info in {$filename}: {$e->getMessage()}";
 		}
+		return null;
 	}
 
 	/**

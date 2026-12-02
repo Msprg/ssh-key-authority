@@ -127,10 +127,10 @@ while(count($sync_procs) > 0 || count($pending_syncs) > 0) {
 		$sync_procs[] = new SyncProcess(__FILE__, $args);
 		unset($pending_syncs[$hostname]);
 	}
+	// Looked at in passing: waiting for one of them would leave the output of the others unread
 	foreach($sync_procs as $ref => $sync_proc) {
-		$data = $sync_proc->get_data();
-		if(!empty($data)) {
-			echo $data['output'];
+		if($sync_proc->poll()) {
+			echo $sync_proc->get_output();
 			unset($sync_procs[$ref]);
 		}
 	}
@@ -159,8 +159,9 @@ Mandatory arguments to long options are mandatory for short options too.
  * Establish an SSH connection while handling hanging connection attempts uniformly.
  */
 function connect_ssh_with_timeout_handling($server, $hostname, callable $on_timeout, callable $on_connect_failure) {
-	// ssh2 sometimes hangs on connect; use SIGTERM from wrapper timeout to bail out cleanly
-	declare(ticks = 1);
+	// A connection attempt can hang; use SIGTERM from wrapper timeout to bail out cleanly. The signal has to
+	// be handled while execution is inside the SSH library, which ticks declared in this file do not cover.
+	pcntl_async_signals(true);
 	pcntl_signal(SIGTERM, function($signal) use($server, $hostname, $on_timeout) {
 		echo date('c')." {$hostname}: SSH connection timed out.\n";
 		$on_timeout();
@@ -388,9 +389,10 @@ function sync_server($id, $only_username = null, $preview = false) {
 	foreach($keyfiles as $username => $keyfile) {
 		if(is_null($only_username) || $username == $only_username) {
 			$exists_on_server = isset($sha1sums[$username]);
-			if(isset($sha1sums[$username])) {
-				unset($sha1sums[$username]);
-			}
+			// Taken out of the list, which then holds the files that belong to nobody; the checksum is
+			// still needed below to leave an unchanged file alone
+			$remote_sha1sum = $exists_on_server ? $sha1sums[$username] : null;
+			unset($sha1sums[$username]);
 			try {
 				$remote_filename = "$keydir/$username";
 				$create = true;
@@ -406,7 +408,7 @@ function sync_server($id, $only_username = null, $preview = false) {
 					}
 				}
 				if($create) {
-					if(isset($sha1sums[$username]) && $sha1sums[$username] == sha1($keyfile['keyfile'])) {
+					if($remote_sha1sum === sha1($keyfile['keyfile'])) {
 						echo date('c')." {$hostname}: No changes required for {$username}\n";
 					} else {
 						$connection->file_put_contents($remote_filename, $keyfile['keyfile']);
@@ -471,9 +473,11 @@ function sync_server($id, $only_username = null, $preview = false) {
 		$failure_occurred = true;
 	} elseif($sync_warning) {
 		$server->sync_report('sync warning', $sync_warning);
-	} else {
+	} elseif(is_null($only_username)) {
 		$server->sync_report('sync success', 'Synced successfully');
 	}
+	// A sync of a single account says nothing about the other accounts or about files left to clean up, so
+	// it does not turn the status of the whole server to success
 	if ($failure_occurred) {
 		$server->reschedule_sync_request();
 	} elseif ($removed_without_account > 0) {
@@ -482,7 +486,8 @@ function sync_server($id, $only_username = null, $preview = false) {
 		// during such an outage come back by themselves.
 		$server->reschedule_sync_request();
 	}
-	$server->update_status_file($connection);
+	$status_file_error = $server->update_status_file($connection);
+	if(!is_null($status_file_error)) echo date('c')." {$hostname}: {$status_file_error}\n";
 	// Snapshot of sshd configuration and key directory for the "Troubleshoot access" tool. It never fails the
 	// sync, and it is skipped when the sync itself took long: this process must end before the wrapper that
 	// started it gives up on it (see SyncProcess), or a finished sync would be reported as failed.

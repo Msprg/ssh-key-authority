@@ -30,11 +30,41 @@ class SyncRequestDirectory extends DBDirectory {
 	* @param SyncRequest $req object to add
 	*/
 	public function add_sync_request(SyncRequest $req) {
+		if(is_null($req->account_name) && is_null($req->execution_time)) {
+			// The unique key does not stop a second request for the whole server (the account name is NULL),
+			// and every change of a rule or setting adds one. A request that is waiting to be run covers
+			// this one. One that is being run does not: it may have read the data before this change. Nor
+			// does one scheduled for later, which is the retry of a failed sync.
+			$stmt = $this->database->prepare("SELECT id FROM sync_request WHERE server_id = ? AND account_name IS NULL AND processing = 0 AND execution_time IS NULL LIMIT 1");
+			$stmt->bind_param('d', $req->server_id);
+			$stmt->execute();
+			$row = $stmt->get_result()->fetch_row();
+			$stmt->close();
+			if($row) {
+				$req->id = $row[0];
+				return;
+			}
+		}
 		$stmt = $this->database->prepare("INSERT IGNORE INTO sync_request SET server_id = ?, account_name = ?, execution_time = ?");
 		$stmt->bind_param('dss', $req->server_id, $req->account_name, $req->execution_time);
 		$stmt->execute();
+		$inserted = $stmt->affected_rows > 0;
 		$req->id = $stmt->insert_id;
 		$stmt->close();
+		if(!$inserted && !is_null($req->account_name)) {
+			// There is a request for this account already. If it is being run (or has just ended), the sync may have read the
+			// data before this change and the change would be lost; a sync of the whole server covers it.
+			$stmt = $this->database->prepare("SELECT processing FROM sync_request WHERE server_id = ? AND account_name = ?");
+			$stmt->bind_param('ds', $req->server_id, $req->account_name);
+			$stmt->execute();
+			$row = $stmt->get_result()->fetch_row();
+			$stmt->close();
+			if(!$row || $row[0]) {
+				$whole_server = new SyncRequest;
+				$whole_server->server_id = $req->server_id;
+				$this->add_sync_request($whole_server);
+			}
+		}
 	}
 
 	/**
@@ -46,6 +76,19 @@ class SyncRequestDirectory extends DBDirectory {
 		$stmt->bind_param('s', $req->id);
 		$stmt->execute();
 		$stmt->close();
+	}
+
+	/**
+	* Make the requests that are marked as being processed available again. Only for the start of the sync
+	* daemon, when nothing can be processing them any more.
+	* @return int number of requests concerned
+	*/
+	public function reset_in_progress() {
+		$stmt = $this->database->prepare("UPDATE sync_request SET processing = 0 WHERE processing <> 0");
+		$stmt->execute();
+		$count = $stmt->affected_rows;
+		$stmt->close();
+		return $count;
 	}
 
 	/**
