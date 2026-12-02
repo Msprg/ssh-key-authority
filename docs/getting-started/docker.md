@@ -9,8 +9,8 @@ The image is published on Docker Hub as `msprg/ssh-key-authority` for `amd64` an
 
 | Tag | Contents |
 |---|---|
-| `<version>`, for example `1.6.0` | A published release. The tag is the name of the GitHub release. |
-| `latest` | The most recent published release. |
+| `<version>`, for example `1.6.0` | A release. The image tag is the git tag of the release. |
+| `latest` | The most recently tagged release. |
 | `latest-master` | The current tip of the `master` branch. |
 | `latest-dev` | The current tip of the `dev` branch. |
 
