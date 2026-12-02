@@ -1,0 +1,19 @@
+# Logs of the SKA cron jobs (see /etc/cron.d/ska). Installed in the Docker image, where the daily
+# logrotate run is started by cron (/etc/cron.daily/logrotate).
+#
+# copytruncate: the log is copied and then emptied in place, so the file itself, its owner (www-data
+# for ldap_update.log, keys-sync for supervise_external_keys.log) and its mode stay as they are.
+# A job that is writing at that moment simply continues in the emptied file.
+/var/log/ska/*.log {
+	weekly
+	# Checked once a day: a log that has grown beyond this size does not wait for the end of the week.
+	maxsize 50M
+	rotate 8
+	compress
+	missingok
+	notifempty
+	copytruncate
+	# The directory belongs to root in the image, but it is usually a bind mount whose mode comes from
+	# the host. Without "su", logrotate refuses to work in a directory that a group can write to.
+	su root root
+}

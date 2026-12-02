@@ -1,0 +1,23 @@
+# Nothing of a deployment belongs in an image layer: the image is built from the
+# directory that may also hold the configuration, the private sync key, database
+# dumps and data. Mirrors .gitignore; composer install recreates vendor/ and the
+# Dockerfile writes VERSION.
+.git
+.github/
+.claude/
+data/
+site/
+docs/
+mkdocs.yml
+docker/
+docker-compose*
+testenvs.env
+*.env
+config/config.ini
+config/*.save
+config/keys-sync
+config/keys-sync.pub
+var/
+vendor/
+VERSION
+scripts/smoke/

@@ -17,6 +17,39 @@
 ## limitations under the License.
 ##
 
+// This script runs from cron every minute. By default it prints one summary line per run, plus one line
+// for every change it makes and every problem it finds, so that the log stays readable and small.
+// --verbose restores the detailed block per user and per group, for looking into a single run by hand.
+$verbose = false;
+foreach(array_slice($argv ?? array(), 1) as $arg) {
+	if($arg === '--verbose' || $arg === '-v') {
+		$verbose = true;
+	} elseif($arg === '--help' || $arg === '-h') {
+		echo "Usage: ldap_update.php [--verbose]\n";
+		echo "  --verbose, -v   print what is done for every user and group, not only changes and errors\n";
+		exit(0);
+	} else {
+		fwrite(STDERR, "ldap_update.php: unknown option '$arg' (try --help)\n");
+		exit(2);
+	}
+}
+
+/**
+* Detailed progress output, only shown with --verbose.
+*/
+function detail(string $text) {
+	global $verbose;
+	if($verbose) echo $text;
+}
+
+/**
+* A change that was made or a problem that was found: always shown, one line, with a timestamp because
+* the lines of many runs end up in the same log file.
+*/
+function report(string $text) {
+	echo date('c').' '.$text."\n";
+}
+
 chdir(__DIR__);
 require('../core.php');
 
@@ -24,17 +57,17 @@ require('../core.php');
 $users = $user_dir->list_users();
 
 // DEBUG: Show the initial list of users from the database
-echo "===========================================\n";
-echo "=== Initial Users from Database ==========\n";
-echo "===========================================\n";
+detail("===========================================\n");
+detail("=== Initial Users from Database ==========\n");
+detail("===========================================\n");
 if (empty($users)) {
-    echo "No users found in the database.\n";
+    detail("No users found in the database.\n");
 } else {
-    echo "Found " . count($users) . " users in the database.\n";
+    detail("Found " . count($users) . " users in the database.\n");
     // Optionally print more details, can be very verbose:
 //     print_r($users);
 }
-echo "===========================================\n\n";
+detail("===========================================\n\n");
 
 // Use 'keys-sync' user as the active user
 $active_user = User::get_keys_sync_user();
@@ -59,56 +92,100 @@ if ($sysgrp->ldap_guid === null) {
 }
 
 // Process each user
-echo "===========================================\n";
-echo "=== Processing Individual Users ==========\n";
-echo "===========================================\n";
+detail("===========================================\n");
+detail("=== Processing Individual Users ==========\n");
+detail("===========================================\n");
 $user_counter = 0;
 $unsynced_users = array();
+// Counters for the summary line
+$ldap_user_count = 0;
+$changed_user_count = 0;
+$deactivated_user_count = 0;
+$not_found_user_count = 0;
+$renamed_group_count = 0;
+$group_error_count = 0;
 foreach($users as $user) {
         $user_counter++;
         // DEBUG: Show details of the user being processed in this iteration
-        echo "\n--- Processing User #{$user_counter}: {$user->uid} ({$user->name}) ---\n";
-        echo "  Local DB ID: " . (isset($user->id) ? $user->id : 'N/A') . "\n";
-        echo "  Auth Realm: " . ($user->auth_realm) . "\n";
-        echo "  Is user account enabled? (Before Sync): " . ($user->active) . "\n";
+        detail("\n--- Processing User #{$user_counter}: {$user->uid} ({$user->name}) ---\n");
+        detail("  Local DB ID: " . (isset($user->id) ? $user->id : 'N/A') . "\n");
+        detail("  Auth Realm: " . ($user->auth_realm) . "\n");
+        detail("  Is user account enabled? (Before Sync): " . ($user->active) . "\n");
         // You could print the whole object, but it might be large:
         // echo "  User Object (Before Sync): "; print_r($user); echo "\n";
 
         if($user->auth_realm == 'LDAP') {
-                echo "  User Realm is LDAP. Attempting sync...\n";
+                detail("  User Realm is LDAP. Attempting sync...\n");
+                $ldap_user_count++;
                 $active = $user->active;
+                // Remember what is shown about a user, to be able to say what this run changed
+                $before = array('name' => $user->name, 'email' => $user->email, 'active' => $user->active, 'admin' => $user->admin);
+                $user_changes = array();
                 try {
                         // A name/email that has been removed from the directory must not stop the sync:
                         // keep the stored value and still apply status and group changes.
                         $missing_attributes = $user->get_details_from_ldap(true);
                         foreach($missing_attributes as $attribute) {
-                                echo "  WARNING: LDAP entry has no '$attribute' attribute. Keeping the stored value. The user cannot log in until it is set in the directory.\n";
+                                detail("  WARNING: LDAP entry has no '$attribute' attribute. Keeping the stored value. The user cannot log in until it is set in the directory.\n");
+                                report("WARNING: user {$user->uid}: LDAP entry has no '$attribute' attribute. Keeping the stored value. The user cannot log in until it is set in the directory.");
                         }
                         $user->update();
-                        echo "  LDAP details retrieved and user updated locally.\n";
+                        detail("  LDAP details retrieved and user updated locally.\n");
                         if(isset($config['ldap']['user_superior'])) {
                                 $user->get_superior_from_ldap();
-                                echo "  LDAP superior retrieved.\n";
+                                detail("  LDAP superior retrieved.\n");
                         }
                         // DEBUG: Show active status after sync
-                        echo "  Is user account enabled? (After Sync): " . ($user->active) . "\n";
+                        detail("  Is user account enabled? (After Sync): " . ($user->active) . "\n");
 
                 } catch(UserLDAPAttributeMissingException $e) {
                         // An attribute we cannot work without (or have no stored value for) is missing.
                         // Leave this user as it is and carry on with the others.
                         // (Must come before UserNotFoundException, which it extends.)
-                        echo "  ERROR: " . $e->getMessage() . " Cannot sync this user, leaving it unchanged.\n";
+                        detail("  ERROR: " . $e->getMessage() . " Cannot sync this user, leaving it unchanged.\n");
+                        report("ERROR: user {$user->uid}: " . $e->getMessage() . " Cannot sync this user, leaving it unchanged.");
                         $unsynced_users[] = $user->uid;
                         continue;
                 } catch(UserNotFoundException $e) {
-                        echo "  User NOT found in LDAP. Setting inactive.\n";
+                        detail("  User NOT found in LDAP. Setting inactive.\n");
                         $user->active = 0;
+                        $not_found_user_count++;
+                        // Said only when it changes something: a user that left the directory stays in
+                        // SKA as inactive and would otherwise be listed on every run.
+                        if($active) $user_changes[] = "not found in LDAP";
                 }
-                $user->update_group_memberships();
-                echo "  Group memberships updated.\n";
+                // update_group_memberships() prints a line for every membership it adds or removes.
+                // Collect them, so that they can be reported together with the name of the user.
+                ob_start();
+                try {
+                        $user->update_group_memberships();
+                } catch(Throwable $e) {
+                        // What was changed before it failed still belongs in the log
+                        echo ob_get_clean();
+                        throw $e;
+                }
+                $membership_output = ob_get_clean();
+                detail($membership_output);
+                foreach(explode("\n", $membership_output) as $line) {
+                        if(trim($line) !== '') $user_changes[] = lcfirst(preg_replace('/^User /', '', trim($line)));
+                }
+                detail("  Group memberships updated.\n");
                 $user->update();
+                foreach($before as $field => $old_value) {
+                        if((string)$user->$field === (string)$old_value) continue;
+                        if($field == 'active' || $field == 'admin') {
+                                $user_changes[] = ($user->$field ? "now" : "no longer")." $field";
+                        } else {
+                                $user_changes[] = "$field changed from '$old_value' to '{$user->$field}'";
+                        }
+                }
+                if(!empty($user_changes)) {
+                        $changed_user_count++;
+                        report("user {$user->uid}: ".implode('; ', $user_changes));
+                }
                 if($active && !$user->active) {
-                        echo "  User deactivated during sync. Checking for orphaned servers...\n";
+                        $deactivated_user_count++;
+                        detail("  User deactivated during sync. Checking for orphaned servers...\n");
                         // Check for servers that will now be leader-less
                         $servers = $user->list_admined_servers();
                         foreach($servers as $server) {
@@ -138,55 +215,56 @@ foreach($users as $user) {
                                                 $email->add_cc($config['email']['report_address'], $config['email']['report_name']);
                                         }
                                         $email->send();
+                                        report("user {$user->uid}: server {$server->hostname} has no active leader left, notification sent");
                                 }
                         }
-                        echo "  Orphan check complete.\n";
+                        detail("  Orphan check complete.\n");
                 }
         } else {
-             echo "  User Realm is not LDAP. Skipping LDAP sync.\n";
+             detail("  User Realm is not LDAP. Skipping LDAP sync.\n");
         }
 }
-echo "===========================================\n\n";
+detail("===========================================\n\n");
 
 
 // Update group names
-echo "===========================================\n";
-echo "=== Initial Groups from Database =========\n";
-echo "===========================================\n";
+detail("===========================================\n");
+detail("=== Initial Groups from Database =========\n");
+detail("===========================================\n");
 $groups = $group_dir->list_groups();
 // DEBUG: Show the initial list of groups from the database
 if (empty($groups)) {
-    echo "No groups found in the database.\n";
+    detail("No groups found in the database.\n");
 } else {
-    echo "Found " . count($groups) . " groups in the database.\n";
+    detail("Found " . count($groups) . " groups in the database.\n");
     // Optionally print more details, can be very verbose:
 //     print_r($groups);
 }
-echo "===========================================\n\n";
+detail("===========================================\n\n");
 
 
-echo "===========================================\n";
-echo "=== Processing Individual Groups ==========\n";
-echo "===========================================\n";
+detail("===========================================\n");
+detail("=== Processing Individual Groups ==========\n");
+detail("===========================================\n");
 $group_counter = 0;
 foreach ($groups as $group) {
         $group_counter++;
         // DEBUG: Show details of the group being processed
-        echo "\n--- Processing Group #{$group_counter}: {$group->name} ---\n";
-        echo "  Local DB ID: " . (isset($group->id) ? $group->id : 'N/A') . "\n";
-        echo "  LDAP GUID: " . ($group->ldap_guid !== null ? $group->ldap_guid : 'None') . "\n";
-        echo "  System Group: " . (isset($group->system) ? ($group->system ? 'Yes' : 'No') : 'N/A') . "\n";
+        detail("\n--- Processing Group #{$group_counter}: {$group->name} ---\n");
+        detail("  Local DB ID: " . (isset($group->id) ? $group->id : 'N/A') . "\n");
+        detail("  LDAP GUID: " . ($group->ldap_guid !== null ? $group->ldap_guid : 'None') . "\n");
+        detail("  System Group: " . (isset($group->system) ? ($group->system ? 'Yes' : 'No') : 'N/A') . "\n");
         // You could print the whole object:
         // echo "  Group Object (Before Sync): "; print_r($group); echo "\n";
 
         if ($group->ldap_guid !== null) {
-                echo "  Group has LDAP GUID. Attempting name sync...\n";
+                detail("  Group has LDAP GUID. Attempting name sync...\n");
                 try {
                     // DEBUG: Show the search parameters for the group name lookup
                     $search_filter = LDAP::escape($config['ldap']['group_num']).'='.LDAP::query_encode_guid($group->ldap_guid);
-                    echo "  Searching Base DN: {$config['ldap']['dn_group']}\n";
-                    echo "  Searching Filter: {$search_filter}\n";
-                    echo "  Requesting Attribute: name\n";
+                    detail("  Searching Base DN: {$config['ldap']['dn_group']}\n");
+                    detail("  Searching Filter: {$search_filter}\n");
+                    detail("  Requesting Attribute: name\n");
 
                     $group_ldap = $ldap->search($config['ldap']['dn_group'], $search_filter, ['name']);
 
@@ -194,32 +272,41 @@ foreach ($groups as $group) {
                             $original_name = $group->name;
                             $ldap_name = $group_ldap[0]["name"];
                             if ($original_name !== $ldap_name) {
-                                echo "  Found name in LDAP: '{$ldap_name}'. Updating from '{$original_name}'.\n";
+                                detail("  Found name in LDAP: '{$ldap_name}'. Updating from '{$original_name}'.\n");
                                 $group->name = $ldap_name;
                                 $group->update();
+                                $renamed_group_count++;
+                                report("group '{$original_name}' renamed to '{$ldap_name}' as in LDAP");
                             } else {
-                                echo "  Name in LDAP ('{$ldap_name}') matches local name. No update needed.\n";
+                                detail("  Name in LDAP ('{$ldap_name}') matches local name. No update needed.\n");
                             }
                     } else {
-                        echo "  Group with GUID {$group->ldap_guid} not found in LDAP or 'name' attribute missing.\n";
+                        detail("  Group with GUID {$group->ldap_guid} not found in LDAP or 'name' attribute missing.\n");
                     }
                 } catch (Exception $e) {
                     // Catch potential exceptions during LDAP search for groups
-                    echo "  ERROR searching for group '{$group->name}' (GUID: {$group->ldap_guid}) in LDAP: " . $e->getMessage() . "\n";
+                    detail("  ERROR searching for group '{$group->name}' (GUID: {$group->ldap_guid}) in LDAP: " . $e->getMessage() . "\n");
+                    $group_error_count++;
+                    report("ERROR: group '{$group->name}' (GUID: {$group->ldap_guid}): LDAP search failed: " . $e->getMessage());
                 }
         } else {
-            echo "  Group does not have an LDAP GUID. Skipping name sync.\n";
+            detail("  Group does not have an LDAP GUID. Skipping name sync.\n");
         }
 }
-echo "===========================================\n";
-echo "=== LDAP Update Script Finished ==========\n";
-echo "===========================================\n";
+detail("===========================================\n");
+detail("=== LDAP Update Script Finished ==========\n");
+detail("===========================================\n");
+
+// One line per run, also when nothing changed: it shows that the job is alive and, when it is missing
+// after other lines of a run, that the run did not get to its end.
+report("ldap_update: finished: " . count($users) . " users ($ldap_user_count from LDAP, $changed_user_count changed, $deactivated_user_count deactivated, $not_found_user_count not in LDAP, " . count($unsynced_users) . " not synced), "
+        . count($groups) . " groups ($renamed_group_count renamed, $group_error_count with errors)");
 
 // A user that could not be synced keeps whatever status and access it had. That must not pass as a
 // successful run: report it on stderr and through the exit code so cron / monitoring notices.
 if (!empty($unsynced_users)) {
         $summary = count($unsynced_users) . " user(s) could NOT be synced and were left unchanged (see ERROR lines above): " . implode(', ', $unsynced_users);
-        echo $summary . "\n";
+        detail($summary . "\n");
         fwrite(STDERR, "ldap_update.php: $summary\n");
         exit(1);
 }

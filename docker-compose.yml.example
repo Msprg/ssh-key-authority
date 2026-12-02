@@ -15,13 +15,23 @@ services:
     ports:
       - "80:8080"
     volumes:
-      - ./data/ska/config/:/srv/keys/config/:ro
+      # The files of the config directory are mounted one by one. All three must exist on the host
+      # before the first start (Docker would create directories in their place).
+      - ./data/ska/config/config.ini:/srv/keys/config/config.ini:ro
+      # The sync key pair is mounted as *.host. At every start the container installs a copy of the
+      # private key that only its keys-sync user can read; the web interface (www-data) cannot.
+      # On the host, keep the private key readable by root only (chmod 600).
+      # Do not mount the whole directory to /srv/keys/config instead: the key then keeps the owner
+      # and mode it has on the host, and the container warns at start if the web user can read it.
+      - ./data/ska/config/keys-sync:/srv/keys/config/keys-sync.host:ro
+      - ./data/ska/config/keys-sync.pub:/srv/keys/config/keys-sync.pub.host:ro
+      # Logs of the cron jobs; rotated inside the container (weekly, or earlier above 50 MB, 8 kept).
       - ./data/ska/logs:/var/log/ska
       - ./data/ska/var/local/sync:/var/local/keys-sync
     environment:
       TZ: UTC
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://localhost:8080/"]
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:8080/style.css"]
       interval: 30s
       timeout: 5s
       retries: 3

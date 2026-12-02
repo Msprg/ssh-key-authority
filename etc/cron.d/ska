@@ -1,5 +1,15 @@
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
-*/1 * * * * www-data /usr/bin/flock -n /tmp/ldap_update.lock /usr/bin/php /srv/keys/scripts/ldap_update.php >> /var/log/ska/ldap_update.log 2>&1
-*/5 * * * * www-data /usr/bin/flock -n /tmp/supervise_external_keys.lock /usr/bin/php /srv/keys/scripts/supervise_external_keys.php >> /var/log/ska/supervise_external_keys.log 2>&1
+# flock -n does not start a job while its previous run is still going. It then exits with status 75
+# (-E 75), and the part after || writes one line to the log, so that a skipped run leaves a trace.
+# Any other failure (including a lock file that cannot be opened) prints its own message.
+#
+# The lock files are in /run/ska, which the container entrypoint creates with one lock file per user.
+# They are deliberately not in /tmp: a lock file left there by another user cannot be opened.
+#
+# supervise_external_keys.php logs in to the servers with the private sync key (config/keys-sync) and
+# therefore runs as keys-sync, like the sync daemon. The web user (www-data) must not need that key.
+
+*/1 * * * * www-data /usr/bin/flock -n -E 75 /run/ska/ldap_update.lock /usr/bin/php /srv/keys/scripts/ldap_update.php >> /var/log/ska/ldap_update.log 2>&1 || { [ $? -eq 75 ] && echo "$(date -Is) ldap_update: run skipped, the previous run is still going" >> /var/log/ska/ldap_update.log; }
+*/5 * * * * keys-sync /usr/bin/flock -n -E 75 /run/ska/supervise_external_keys.lock /usr/bin/php /srv/keys/scripts/supervise_external_keys.php >> /var/log/ska/supervise_external_keys.log 2>&1 || { [ $? -eq 75 ] && echo "$(date -Is) supervise_external_keys: run skipped, the previous run is still going" >> /var/log/ska/supervise_external_keys.log; }

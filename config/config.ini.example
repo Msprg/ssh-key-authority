@@ -24,6 +24,10 @@ default_key_supervision = full
 [security]
 ; Session timeout in seconds (default: 28800 = 8 hours)
 ; Set to 0 to disable automatic logout
+; SKA also tells PHP to keep idle session files this long (30 days if 0).
+; On Debian/Ubuntu without Docker, the cleanup job of the PHP package goes by
+; session.gc_maxlifetime in php.ini instead: set it there to at least this
+; value, or users are logged out after 24 minutes without a request.
 session_timeout = 28800
 
 

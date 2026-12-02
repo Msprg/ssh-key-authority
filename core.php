@@ -58,15 +58,23 @@ if(file_exists($config_file)) {
 // Session optimizations
 ini_set('session.cookie_httponly', 1);
 ini_set('session.use_strict_mode', 1);
-// Pull session lifetime from config if available, else fallback to 28800
-if (isset($config['session']['timeout']) && is_numeric($config['session']['timeout'])) {
-	$timeout = (int)$config['session']['timeout'];
-	if ($timeout > 0) {
-		ini_set('session.gc_maxlifetime', $timeout);
-	} else {
-		ini_set('session.gc_maxlifetime', 28800);
-	}
+// PHP deletes the session files that have been idle for longer than session.gc_maxlifetime, and a deleted
+// file logs the user out. Keep them for as long as the idle timeout that AuthService enforces
+// ([security] session_timeout, read the same way there). 0 means "no automatic logout"; the files still
+// have to go at some point, so they are kept for 30 days without a request.
+// This only governs PHP's own garbage collection. A cleanup job of the distribution (Debian's
+// sessionclean) goes by php.ini and by the save path configured there; the Docker image therefore
+// stores the sessions in a directory of its own (see Dockerfile).
+$session_lifetime = isset($config['security']['session_timeout']) ? (int)$config['security']['session_timeout'] : 28800;
+if($session_lifetime <= 0) {
+	$session_lifetime = 30 * 86400;
 }
+// Earlier versions read the lifetime from [session] timeout, a key that was never in config.ini.example.
+// Where an administrator added it by hand, it may still lengthen the lifetime, not shorten it.
+if(isset($config['session']['timeout']) && is_numeric($config['session']['timeout'])) {
+	$session_lifetime = max($session_lifetime, (int)$config['session']['timeout']);
+}
+ini_set('session.gc_maxlifetime', $session_lifetime);
 ini_set('session.gc_probability', 1);
 ini_set('session.gc_divisor', 1000);
 require('router.php');
