@@ -62,6 +62,49 @@ class SshdConfig {
 	}
 
 	/**
+	 * Start counting anew. For a job that evaluates configurations of many servers in one process: the
+	 * limit is meant per piece of work, and one server must not use up what the next one needs.
+	 */
+	public static function reset_match_budget() {
+		self::$match_steps = 0;
+	}
+
+	/**
+	 * Whether the configuration as collected is all that sshd reads: every file read in full and every
+	 * Include followed. If not, a setting may stand in the part that is missing, and what evaluate() says
+	 * for a login is not certain.
+	 *
+	 * @param array $config The 'sshd_config' part of the host facts
+	 * @return array What is missing, as array('path' => ..., 'status' => ...); empty if nothing is
+	 */
+	public static function gaps(array $config): array {
+		// Settings outside of Match blocks do not depend on the login; any name walks all files
+		$gaps = self::evaluate($config, 'root', null)['problems'];
+		foreach($config['files'] ?? array() as $path => $file) {
+			if(is_array($file) && !empty($file['truncated'])) {
+				$gaps[] = array('path' => (string)$path, 'status' => 'too large or with overlong lines, read in part');
+			}
+		}
+		return $gaps;
+	}
+
+	/**
+	 * Bring a path into one spelling: no repeated "/", no "." and ".." segments. Symbolic links stay as they are.
+	 */
+	public static function normalize_path(string $path): string {
+		$segments = array();
+		foreach(explode('/', $path) as $segment) {
+			if($segment === '' || $segment === '.') continue;
+			if($segment === '..') {
+				array_pop($segments);
+			} else {
+				$segments[] = $segment;
+			}
+		}
+		return '/'.implode('/', $segments);
+	}
+
+	/**
 	 * Keywords where every occurrence adds to a list instead of the first one winning.
 	 */
 	const LIST_KEYWORDS = array('allowusers', 'denyusers', 'allowgroups', 'denygroups');
@@ -510,6 +553,38 @@ class SshdConfig {
 			$path = rtrim($home, '/').'/'.$path;
 		}
 		return $path;
+	}
+
+	/**
+	 * The files that sshd may read keys from for one login: those of the AuthorizedKeysFile setting that
+	 * applies and, as it cannot be told from here whether they apply, those of settings in Match blocks that
+	 * depend on the connection or on groups that are not known. Without any setting it is the sshd default.
+	 *
+	 * @param array $config The 'sshd_config' part of the host facts
+	 * @param string $user Login name
+	 * @param string|null $home Home directory of the login, null if unknown
+	 * @param string|null $uid Numeric user id of the login, null if unknown
+	 * @param array|null $groups Group names of the login, null if unknown
+	 * @return array Absolute paths, each once, in the spelling of normalize_path()
+	 */
+	public static function authorized_keys_paths(array $config, string $user, ?string $home, ?string $uid, ?array $groups = null): array {
+		$effective = self::evaluate($config, $user, $groups);
+		$directive = $effective['values']['authorizedkeysfile'] ?? null;
+		$entries = is_null($directive) ? array('.ssh/authorized_keys', '.ssh/authorized_keys2') : $directive['args'];
+		foreach($effective['conditional'] as $event) {
+			if($event['keyword'] === 'authorizedkeysfile') {
+				$entries = array_merge($entries, $event['args']);
+			}
+		}
+		$paths = array();
+		foreach($entries as $entry) {
+			if(strtolower($entry) === 'none') continue;
+			$path = self::expand_authorized_keys_path($entry, $user, $home, $uid);
+			if(!is_null($path)) {
+				$paths[self::normalize_path($path)] = true;
+			}
+		}
+		return array_map('strval', array_keys($paths));
 	}
 
 	/**

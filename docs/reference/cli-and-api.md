@@ -171,9 +171,9 @@ The output is verbose: one block per user and per group. Directory setup is cove
 Scans every server with key management "keys" for SSH keys that SKA does not manage. It takes no options.
 For each server it connects with the sync key and, depending on the server's "Key supervision" setting, reads
 `~/.ssh/authorized_keys` and `~/.ssh/authorized_keys2` of root only or of every account in `/etc/passwd`
-whose shell is not `false` or `nologin`. Nothing is read when the setting is "Disabled" or when the last
-`AuthorizedKeysFile` line in `/etc/ssh/sshd_config` and `/etc/ssh/sshd_config.d/` does not contain
-`.ssh/authorized_keys`.
+whose shell is not `false` or `nologin`. Nothing is read when the setting is "Disabled". Of the two files
+only those are read that sshd honours for that account according to `AuthorizedKeysFile`, evaluated the way
+sshd does (see [How the sshd check works](../guide/external-keys.md#how-the-sshd-check-works)).
 
 - A key seen for the first time is stored as "new" and an email goes to the account and server leaders,
   with a copy to the report address.

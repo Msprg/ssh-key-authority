@@ -195,6 +195,7 @@ printf(
  * Parse a line contained in /etc/passwd
  * This function returns an associative array that contains the following fields:
  * - user:   (string) username
+ * - uid:    (string) numeric user id
  * - home:   (string) path of the user's home directory
  * - active: (bool) If the user account is enabled (has a valid shell)
  * @param string $line The line to parse
@@ -219,6 +220,7 @@ function parse_user_entry(string $line) {
 	];
 	return [
 		'user' => $fields[0],
+		'uid' => $fields[2],
 		'home' => $fields[5],
 		'active' => !in_array($fields[6], $inactive_shells),
 	];
@@ -242,9 +244,13 @@ function parse_user_entry(string $line) {
 function read_server_keys(Server $server, string &$error_string, SSH $connection, $keys_in_db_assoc) {
 	global $server_dir;
 
-	if ($server->key_scan == 'off' || !external_keys_active($connection, $error_string)) {
+	if ($server->key_scan == 'off') {
 		return [];
 	}
+	// Which files sshd reads keys from is decided the way sshd decides it (first value wins, Include in
+	// place, Match blocks), per account. The check of earlier releases took the last AuthorizedKeysFile line
+	// of all files, which disagreed with sshd as soon as two files set it.
+	$sshd_config = ServerHostFacts::read_sshd_config($connection);
 	$user_entries = $connection->file_get_lines("/etc/passwd");
 	$user_entries = array_map('parse_user_entry', $user_entries);
 	// Blank lines, comments and NIS entries ("+::::::") are not accounts: parse_user_entry() returns null
@@ -257,18 +263,30 @@ function read_server_keys(Server $server, string &$error_string, SSH $connection
 	$unreadable = [];
 	// Accounts with a file that can be read but not written
 	$unwritable = [];
+	// What of the sshd configuration could not be read. With a gap there is no telling what sshd honours,
+	// and the scan then reads the home key files of every account: a key that sshd ignores gets listed,
+	// instead of a key that works going unseen.
+	$gaps = SshdConfig::gaps($sshd_config);
+	$path = '';
 	try {
 		foreach ($user_entries as $user) {
 			if ($server->key_scan == 'full' || $user['user'] == 'root') {
-				$path = "{$user['home']}/.ssh/authorized_keys";
-				add_entries($keys, $user['user'], $connection, $path, $error_string, $keys_in_db_assoc, $unreadable, $unwritable);
-				$path .= '2';
-				add_entries($keys, $user['user'], $connection, $path, $error_string, $keys_in_db_assoc, $unreadable, $unwritable);
+				// The work spent on Match patterns is limited; the limit is meant per account here
+				SshdConfig::reset_match_budget();
+				$sshd_paths = SshdConfig::authorized_keys_paths($sshd_config, $user['user'], $user['home'], $user['uid']);
+				$uncertain = !empty($gaps) || SshdConfig::match_budget_exceeded();
+				foreach (['authorized_keys', 'authorized_keys2'] as $name) {
+					$path = SshdConfig::normalize_path("{$user['home']}/.ssh/$name");
+					if ($uncertain || sshd_reads_home_file($sshd_paths, $path, $name)) {
+						add_entries($keys, $user['user'], $connection, $path, $error_string, $keys_in_db_assoc, $unreadable, $unwritable);
+					}
+				}
 			}
 		}
 	} catch (Exception $e) {
 		throw new Exception("Could not parse external keys in $path:\n  " . $e->getMessage(), 0, $e);
 	}
+	$error_string .= describe_unread_sshd_config($gaps);
 	$error_string .= describe_unreadable_accounts($unreadable);
 	$error_string .= describe_unwritable_accounts($unwritable);
 
@@ -334,139 +352,59 @@ function describe_unwritable_accounts(array $unwritable): string {
 }
 
 /**
- * Check if external keys (~/.ssh/authorized_keys) are activated in the sshd-config
- * of a target server.
+ * Whether sshd reads a key file in the home directory of an account.
  *
- * This function checks both /etc/ssh/sshd_config and any files in /etc/ssh/sshd_config.d/
- * for AuthorizedKeysFile directives. If any such directive disables .ssh/authorized_keys,
- * returns false.
- *
- * A configuration file that the keys-sync user may not read (mode 0600 is the default on RHEL-like systems)
- * does not stop the scan: it is noted as a limit, and what the readable files say decides. If they say
- * nothing, the files are scanned, which is the sshd default and the safe side: a key that sshd would ignore
- * is listed, instead of a key that works going unseen.
- *
- * @param SSH $connection SSH connection instance to the server
- * @param string &$error_string Reference to a string variable where messages are appended
- * @return bool true if they are active (users can login using keys in authorized_keys), false if they are ignored
- * @throws SSHException if a configuration file cannot be read for a reason other than its permissions
+ * @param array $sshd_paths The files sshd reads for the account (SshdConfig::authorized_keys_paths())
+ * @param string $path The file in the home directory as /etc/passwd names it, normalized
+ * @param string $name "authorized_keys" or "authorized_keys2"
  */
-function external_keys_active($connection, string &$error_string) {
-	$authorized_keys_active = null;
-
-	// Helper to process config lines and update $authorized_keys_active
-	$process_lines = function($lines) use (&$authorized_keys_active) {
-		foreach ($lines as $line) {
-			$trimmed = trim($line);
-			// Ignore comments and empty lines
-			if ($trimmed === '' || $trimmed[0] === '#') continue;
-			if (stripos($trimmed, "AuthorizedKeysFile") === 0) {
-				// Split on whitespace, remove the directive itself
-				$parts = preg_split('/\s+/', $trimmed, 2);
-				$value = isset($parts[1]) ? $parts[1] : '';
-				// If any of the values contains .ssh/authorized_keys, we consider it active
-				if (strpos($value, ".ssh/authorized_keys") !== false) {
-					$authorized_keys_active = true;
-				} else {
-					$authorized_keys_active = false;
-				}
-				// Per sshd_config, last match wins, so keep processing
-			}
-		}
-	};
-
-	// 1. Process main config file
-	// Files that are missing or may not be read: state => list of paths
-	$unread = [];
-	$config_lines = read_sshd_config_file($connection, "/etc/ssh/sshd_config", $unread);
-	$process_lines($config_lines);
-
-	// 2. Process all files in /etc/ssh/sshd_config.d/
-	try {
-		$dir_listing = $connection->exec("ls -1 /etc/ssh/sshd_config.d/ 2>/dev/null");
-		if ($dir_listing !== false && trim($dir_listing) !== '') {
-			$files = array_filter(explode("\n", $dir_listing), function($f) { return trim($f) !== ''; });
-			// Sort files lexicographically, as sshd does
-			sort($files, SORT_STRING);
-			foreach ($files as $file) {
-				$path = "/etc/ssh/sshd_config.d/" . $file;
-				echo "Reading config file $path\n";
-				try {
-					$lines = read_sshd_config_file($connection, $path, $unread);
-					$process_lines($lines);
-				} catch (Exception $e) {
-					echo "Error reading config file $path: {$e->getMessage()}\n";
-					throw $e;
-				}
-			}
-		}
-	} catch (Exception $e) {
-		echo "Error reading config directory: {$e->getMessage()}\n";
-		throw $e;
+function sshd_reads_home_file(array $sshd_paths, string $path, string $name): bool {
+	if (in_array($path, $sshd_paths, true)) {
+		return true;
 	}
-
-	$error_string .= describe_unread_sshd_config($unread, $authorized_keys_active);
-
-	// If we found any AuthorizedKeysFile directive, return its effect
-	if ($authorized_keys_active !== null) {
-		return $authorized_keys_active;
+	// The configuration may name the same file by another path than /etc/passwd does (a home directory
+	// behind a symbolic link or an automounter). A setting that points at a file of this name in a .ssh
+	// directory is taken to mean the one in the home directory; at worst a file is read that sshd ignores.
+	foreach ($sshd_paths as $sshd_path) {
+		if (substr($sshd_path, -strlen("/.ssh/$name")) === "/.ssh/$name") {
+			return true;
+		}
 	}
-	// configuration not found, by default external keys are activated
-	return true;
+	return false;
 }
 
 /**
- * Read a file of the sshd configuration. A file that is missing or that the keys-sync user may not read is
- * noted in $unread and read as empty.
+ * Say which parts of the sshd configuration could not be looked at and what the scan did instead. A file
+ * that the keys-sync user may not read (mode 0600 is the default on RHEL-like systems) does not stop the
+ * scan; it reads the home key files of every account then.
  *
- * @param SSH $connection SSH connection instance to the server
- * @param string $path Full path of the configuration file (a fixed path or a name listed on the server)
- * @param array &$unread Reference to an array ("unreadable" or "missing" => list of paths) that collects the
- *                       files that could not be looked at
- * @return array The lines of the file
- * @throws SSHException if reading failed for another reason
+ * @param array $gaps What is missing of the configuration (SshdConfig::gaps())
+ * @return string The messages, each terminated by a line feed; empty if everything was read
  */
-function read_sshd_config_file(SSH $connection, string $path, array &$unread): array {
-	try {
-		return $connection->file_get_lines($path);
-	} catch (SSHException $e) {
-		$escaped_path = escapeshellarg($path);
-		try {
-			$state = trim($connection->exec("if [ ! -e $escaped_path ]; then echo missing; elif [ ! -r $escaped_path ]; then echo unreadable; else echo readable; fi 2>/dev/null"));
-		} catch (SSHException $e2) {
-			throw $e;
-		}
-		if ($state !== 'unreadable' && $state !== 'missing') {
-			// The state of the file does not explain the failure
-			throw $e;
-		}
-		$unread[$state][] = $path;
-		return [];
+function describe_unread_sshd_config(array $gaps): string {
+	if (empty($gaps)) {
+		return "";
 	}
-}
-
-/**
- * Say which files of the sshd configuration could not be looked at and what the scan did instead.
- *
- * @param array $unread "unreadable" or "missing" => list of paths
- * @param bool|null $authorized_keys_active What the files that could be read say: true or false if one of
- *                                          them has an AuthorizedKeysFile line, null if none has
- * @return string The messages, each terminated by a line feed; empty if every file was read
- */
-function describe_unread_sshd_config(array $unread, $authorized_keys_active): string {
-	if ($authorized_keys_active === null) {
-		$consequence = ", so the scan assumes that sshd honours ~/.ssh/authorized_keys on this server";
-	} elseif ($authorized_keys_active) {
-		$consequence = "; the rest of the configuration says that sshd honours ~/.ssh/authorized_keys";
-	} else {
-		$consequence = "; the rest of the configuration says that sshd ignores ~/.ssh/authorized_keys, so no files are scanned";
+	$consequence = ", so the scan cannot tell which key files sshd honours and reads ~/.ssh/authorized_keys of every account";
+	// state => list of paths, or of "path (what is the matter)"
+	$unread = ['unreadable' => [], 'missing' => [], 'other' => []];
+	foreach ($gaps as $gap) {
+		$state = $gap['status'];
+		if ($state === 'unreadable' || $state === 'missing') {
+			$unread[$state][$gap['path']] = true;
+		} else {
+			$unread['other']["{$gap['path']} ($state)"] = true;
+		}
 	}
 	$messages = "";
 	if (!empty($unread['unreadable'])) {
-		$messages .= SupervisionReport::LIMITED . "the keys-sync user is not allowed to read " . implode(", ", $unread['unreadable']) . "$consequence\n";
+		$messages .= SupervisionReport::LIMITED . "the keys-sync user is not allowed to read " . implode(", ", array_keys($unread['unreadable'])) . "$consequence\n";
 	}
 	if (!empty($unread['missing'])) {
-		$messages .= SupervisionReport::LIMITED . implode(", ", $unread['missing']) . " does not exist or the keys-sync user cannot see it (some systems keep it in /usr/etc/ssh)$consequence\n";
+		$messages .= SupervisionReport::LIMITED . implode(", ", array_keys($unread['missing'])) . " does not exist or the keys-sync user cannot see it (some systems keep it in /usr/etc/ssh)$consequence\n";
+	}
+	if (!empty($unread['other'])) {
+		$messages .= SupervisionReport::LIMITED . "part of the sshd configuration could not be taken into account: " . implode(", ", array_keys($unread['other'])) . "$consequence\n";
 	}
 	return $messages;
 }

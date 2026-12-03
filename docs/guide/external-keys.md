@@ -12,12 +12,13 @@ This is done by `scripts/supervise_external_keys.php`, which cron runs every 5 m
 Each run connects as `keys-sync` to every server whose key management is set to SSH Key Authority
 (servers set to another system, to disabled or to decommissioned are skipped). On each server it:
 
-1. Decides whether `~/.ssh/authorized_keys` is in use at all (see [How the sshd check works](#how-the-sshd-check-works)).
-   If not, or if the server's key supervision setting is "Disabled", no files are read.
+1. Reads the sshd configuration to know for which accounts `~/.ssh/authorized_keys` is in use (see
+   [How the sshd check works](#how-the-sshd-check-works)). If the server's key supervision setting is
+   "Disabled", no files are read.
 2. Reads `/etc/passwd` and skips accounts whose shell is `/bin/false`, `/usr/bin/false` or a `nologin`
    shell in `/bin`, `/sbin`, `/usr/bin` or `/usr/sbin`.
 3. For each remaining account (or only `root`, see below) reads `<home>/.ssh/authorized_keys` and
-   `<home>/.ssh/authorized_keys2`. A missing file is not an error.
+   `<home>/.ssh/authorized_keys2`, as far as sshd honours them for that account. A missing file is not an error.
 4. Parses every line that is not empty and does not start with `#`. Key options in front of the key type are
    accepted. The key comment is kept.
 5. Removes keys you have denied from these files.
@@ -48,19 +49,26 @@ it only skips reading `authorized_keys` files.
 
 ### How the sshd check works
 
-The script reads `/etc/ssh/sshd_config` and then every file in `/etc/ssh/sshd_config.d/` in sorted order. It
-looks at each `AuthorizedKeysFile` line and keeps the result of the last one it sees: if the value contains
-`.ssh/authorized_keys`, the files are considered in use, otherwise not. Without any `AuthorizedKeysFile`
-line the files are considered in use, as that is the sshd default.
+The script reads the sshd configuration the way sshd does: `/etc/ssh/sshd_config` (or `/usr/etc/ssh/sshd_config`
+where the system keeps it there), every `Include` at the place where it stands, the first value of a setting
+wins, and `Match` blocks are taken into account. It is the same evaluation the
+[Troubleshoot access](troubleshoot-access.md) tool uses.
 
-!!! warning
-    This check is simpler than sshd. sshd uses the first `AuthorizedKeysFile` it finds and honours `Include`
-    position and `Match` blocks; this check uses the last one, reads every file in `sshd_config.d/` (not only
-    `*.conf`) after the main file, and treats `AuthorizedKeysFile` lines inside `Match` blocks like global
-    ones. On some configurations it decides that
-    `authorized_keys` is not in use when sshd does read it, and then nothing is scanned and no error is
-    shown. The [Troubleshoot access](troubleshoot-access.md) tool evaluates the sshd configuration the way
-    sshd does and is the better source for a single login.
+For each scanned account it works out which files `AuthorizedKeysFile` names for that login and reads
+`<home>/.ssh/authorized_keys` and `<home>/.ssh/authorized_keys2` only if sshd would. Without any
+`AuthorizedKeysFile` setting both are read, as that is the sshd default. A setting inside a `Match` block that
+depends on the connection (address, port) or on group membership counts as applying, so that a file sshd may
+read is not skipped.
+
+!!! note
+    Releases before 1.7.3 used the last `AuthorizedKeysFile` line of all files instead of the first. On a server
+    where two files set it differently (for example drop-ins left by older versions of the install script),
+    the scan then looked at files sshd ignores, or skipped files sshd reads.
+
+If part of the configuration cannot be read (see [Scan results](#scan-results)), the home key files of every
+scanned account are read. A setting that names a file called `authorized_keys` or `authorized_keys2` in a
+`.ssh` directory by another path than the home directory in `/etc/passwd` (a home behind a symbolic link)
+is taken to mean the file in the home directory. Other files named in `AuthorizedKeysFile` are not scanned.
 
 ## What `keys-sync` needs on the target server
 
@@ -79,8 +87,9 @@ access explicitly, for example with POSIX ACLs. If you do not want that, you can
 use "Scan only keys of the root account" or "Disabled" for the server.
 
 The same goes for the sshd configuration: a file that `keys-sync` may not read (mode 0600 is the default on
-RHEL-like systems) is noted as a limit, and the scan decides by the files it can read. If those say nothing
-about `AuthorizedKeysFile`, it scans the key files, as that is the sshd default.
+RHEL-like systems) is noted as a limit. The scan then cannot tell which key files sshd honours and reads the
+home key files of every scanned account: a key that sshd ignores gets listed, instead of a key that works
+going unseen.
 
 See [Prepare target servers](../getting-started/target-servers.md) for the rest of the target server setup.
 
@@ -196,8 +205,9 @@ mean that keys in the files the scan cannot read are not found.
 | `Not scanned: <reason>` | not scanned | the connection failed, so nothing on the server was looked at. The reason is the one the sync shows as status. The status file on the server is not written in this case |
 | `Scan failed: <reason>` | problem | the server was reached but the scan broke off, for example because `/etc/passwd` or the sshd configuration could not be read for a reason other than permissions. Nothing on the server was looked at; details are in the error log |
 | `Cannot read ~/.ssh/authorized_keys of <n> accounts (<reason>), keys in there are not supervised: <names>` | problem | the files exist but reading failed for a reason other than permissions (I/O error, stale NFS handle) |
-| `Limited: the keys-sync user is not allowed to read <files>, so the scan assumes that sshd honours ~/.ssh/authorized_keys on this server` | limited | no readable file of the sshd configuration has an `AuthorizedKeysFile` line; the scan goes on as with the sshd default. The end of the message differs when a readable file has such a line |
+| `Limited: the keys-sync user is not allowed to read <files>, so the scan cannot tell which key files sshd honours and reads ~/.ssh/authorized_keys of every account` | limited | part of the sshd configuration is hidden from `keys-sync`. The scan reads the home key files of every scanned account, whatever the readable part says |
 | `Limited: <files> does not exist or the keys-sync user cannot see it ...` | limited | as above, for a missing file |
+| `Limited: part of the sshd configuration could not be taken into account: <path> (<reason>), so the scan cannot tell ...` | limited | an `Include` could not be followed (directory not listable, too many files, a pattern outside the sshd configuration directories), or a file is too large and was read in part |
 | `Limited: cannot read ~/.ssh/authorized_keys of <n> accounts (permission denied), keys in there are not supervised: <names>` | limited | `keys-sync` cannot enter the home directories or read the key files of these accounts |
 | `Limited: the authorized_keys files of <n> accounts are not writable for the keys-sync user, a denied key could not be removed from them: <names>` | limited | `keys-sync` can read the files but not write them. Nothing is wrong until a key in one of them is denied |
 | `Line <n> in <file> has an invalid format.` | problem | the line is not a key line the scan understands |
@@ -250,7 +260,7 @@ Run the script as the same user as the cron job, from any directory:
 php /srv/keys/scripts/supervise_external_keys.php
 ```
 
-It prints one block per server ("Reading external ssh keys from ...", the `sshd_config.d` files it reads and
-any removals). Scan results are mostly not printed; they are stored for the server pages as described above.
+It prints one block per server ("Reading external ssh keys from ...", "Keys not read: ..." for a server that
+could not be scanned, and any removals). Scan results are mostly not printed; they are stored for the server pages as described above.
 Which user runs the job depends on the installation: see [Install with Docker](../getting-started/docker.md#who-reads-the-private-key)
 and [Install without Docker](../getting-started/bare-metal.md#cron-jobs).

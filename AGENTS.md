@@ -94,6 +94,9 @@ This document gives AI agents enough context to work safely in this repo.
   or the sshd configuration: how the target is set up, not an error) and everything else (a problem). Only
   problems are shown red and reach the monitoring status file as `key_supervision_error`. Pages must go through
   `SupervisionReport` instead of testing the column for null, and a new message of the scan has to pick its kind.
+  Which `~/.ssh/authorized_keys` files the scan reads is decided per account by `SshdConfig::authorized_keys_paths()`
+  on the configuration read with `ServerHostFacts::read_sshd_config()`: the same evaluation as "Troubleshoot
+  access" (first value wins). Do not go back to a check of its own; "last line wins" disagreed with sshd.
 - Periodic tasks:
   - `scripts/ldap_update.php` (LDAP sync)
   - `scripts/supervise_external_keys.php` (detect external keys)

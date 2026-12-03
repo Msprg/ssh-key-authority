@@ -251,6 +251,22 @@ class ServerHostFacts {
 	}
 
 	/**
+	 * Read the sshd configuration of a target server on its own, for a caller that needs it now and not the
+	 * stored snapshot (the scan for external keys decides by it which files sshd honours).
+	 *
+	 * @param SSH $connection Open connection to the server
+	 * @return array The same structure as the 'sshd_config' part of the facts, for SshdConfig::evaluate()
+	 * @throws Throwable if a command fails, does not finish in time or its output is incomplete
+	 */
+	public static function read_sshd_config(SSH $connection): array {
+		$marker = '@@SKA'.bin2hex(random_bytes(6));
+		$run = function(string $script) use ($connection) {
+			return $connection->exec_complete($script);
+		};
+		return self::collect_sshd_config($run, $marker);
+	}
+
+	/**
 	 * Make text from a target server safe to store: valid UTF-8, no control characters, limited length.
 	 */
 	public static function clean(string $text, int $max_length): string {

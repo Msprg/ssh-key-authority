@@ -149,21 +149,28 @@ convenience script, not a configuration management tool: read it before you run 
     server.
 
 The script needs bash, `whiptail` for its dialogs (it stops if `whiptail` is missing), and root. Run as
-another user, it offers to re-run itself with `sudo`.
+another user, it offers to re-run itself with `sudo`. `setfacl` (package `acl`) is optional; without it the
+ACL steps below are skipped with a warning.
+
+It can be run again on a server that is already set up, to change an answer or to pick up what a newer
+version of the script does.
 
 ### What it does
 
-1. Asks three questions: which of the two keys to install (PROD or DEV), the root login policy
-   (`prohibit-password` or `no`), and whether to keep `~/.ssh/authorized_keys` working (default: no). It then
-   shows the choices and asks for confirmation.
+1. Asks which of the two keys to install (PROD or DEV), the root login policy (`prohibit-password` or `no`),
+   and whether to keep `~/.ssh/authorized_keys` working (default: no). If you keep them, it also asks whether
+   `keys-sync` may read and clean those files (default: no, see step 11). It then shows the choices and asks
+   for confirmation.
 2. Creates the `keys-sync` system user (home `/var/local/keys-sync`, shell `/bin/sh`) if it does not exist, and
    makes sure the directory exists, owned by `keys-sync`, mode `0711`.
 3. Writes the chosen key to `/var/local/keys-sync/keys-sync` (owner `keys-sync`, mode `0644`), replacing what
    was there.
 4. Creates `/var/local/keys-sync.status` (mode `0644`) and gives everything matching `/var/local/keys-sync*` to
    `keys-sync`. This path is fixed in the script; it does not read `status_file_path`.
-5. Prepends `Include /etc/ssh/sshd_config.d/*.conf` to `/etc/ssh/sshd_config` if the file has no such line,
-   and repairs a broken first line left by older versions of the script.
+5. Copies the sshd configuration aside, prepends `Include /etc/ssh/sshd_config.d/*.conf` to
+   `/etc/ssh/sshd_config` if the file has no such line, and repairs a broken first line left by older versions
+   of the script. It removes the drop-ins that older versions wrote under other numbers
+   (`*-apply-central-ssh-key-management.conf`, `*-only-key-auth-for-rootlogin.conf`).
 6. Writes `/etc/ssh/sshd_config.d/00-apply-central-ssh-key-management.conf` with `AuthorizedKeysFile` (one or
    both forms, depending on the answer in step 1), `StrictModes no`, `PermitUserEnvironment yes`, a commented
    `PubkeyAcceptedAlgorithms +ssh-rsa` line, and `PasswordAuthentication no` for `keys-sync`.
@@ -171,11 +178,29 @@ another user, it offers to re-run itself with `sudo`.
    the configured `sftp-server` binary does not exist, it only prints a warning.
 8. Writes `/etc/ssh/sshd_config.d/00-only-key-auth-for-rootlogin.conf` with the chosen `PermitRootLogin` and
    `PasswordAuthentication no` for root.
-9. Sets mode `0644` on every file in `/etc/ssh/sshd_config.d/` (not only its own) and on `sshd_config`, validates with `sshd -t` and reloads or restarts sshd
-   (systemd units `sshd`, `ssh` or `openssh-server`, or the init scripts).
-10. If SELinux is enforcing, labels `/var/local/keys-sync` as `ssh_home_t` with `semanage fcontext` and
-    `restorecon`; it warns if those tools are missing. In permissive mode it only runs `restorecon`.
-11. Runs a self-test (below) and reports success or failure, both in the terminal and in a dialog.
+9. Validates with `sshd -t`. If that fails, it puts the previous configuration back, does not reload sshd and
+   exits with an error. Otherwise it sets mode `0644` on every file in `/etc/ssh/sshd_config.d/` (not only its
+   own) and on `sshd_config`, and gives `keys-sync` read access to them by ACL, with a default ACL on the directory so that files added later
+   inherit it. SKA reads the sshd configuration to know which key files sshd honours. A program that creates
+   its file with mode `0600` explicitly still ends up unreadable; run the script again then.
+10. Reloads or restarts sshd (systemd units `sshd`, `ssh` or
+    `openssh-server`, or the init scripts). If SELinux is enforcing, it labels `/var/local/keys-sync` as
+    `ssh_home_t` with `semanage fcontext` and `restorecon`; it warns if those tools are missing. In permissive
+    mode it only runs `restorecon`.
+11. If you chose to keep the home key files and to let `keys-sync` read them: gives `keys-sync` an ACL entry
+    to pass through the home directory and `~/.ssh` of every account with a login shell, and to read and write
+    the `authorized_keys` and `authorized_keys2` files that exist. Accounts and key files created later are
+    not covered until the script runs again. Without this step SKA reports
+    [limited supervision](../guide/external-keys.md#scan-results) for the server. With any other answer the
+    script removes such entries again if an earlier run set them. The question is not asked when `setfacl`
+    is missing.
+
+    !!! warning
+        An ACL entry with write access makes a key file count as group-writable. sshd accepts that only
+        with `StrictModes no`, which the script's drop-in sets. If you take a server out of SKA and remove
+        the drop-ins, run the script once more with "no" first, or remove the entries with
+        `setfacl -x u:keys-sync`, or logins with those key files are refused.
+12. Runs a self-test (below) and reports success or failure, both in the terminal and in a dialog.
 
 The drop-in names start with `00-` so that they sort first: sshd keeps the first value it reads.
 
@@ -183,8 +208,11 @@ The drop-in names start with `00-` so that they sort first: sshd keeps the first
     If `sshd_config` already contains the `Include` line further down, the script leaves it where it is.
     Settings in `sshd_config` above that line then win over the drop-in. Check the result with `sshd -T`.
 
-The `KEEP_HOME_AUTH_KEYS` variable at the top of the script can be set in the environment, but the dialog in
-step 1 always overrides it.
+The `KEEP_HOME_AUTH_KEYS` and `GRANT_HOME_KEY_ACCESS` variables at the top of the script can be set in the
+environment, but the dialogs in step 1 always override them.
+
+If you do not need the home key files, answer "no" to keeping them: sshd then reads only SKA's files, keys
+placed in `~/.ssh/authorized_keys` stop working, and SKA has nothing to supervise there.
 
 ### Self-test
 
@@ -195,9 +223,9 @@ client, checks that the subsystem starts). It then removes the temporary key and
 `ssh-keygen` is missing, or no key pair can be created, the test is skipped and the script still reports
 success.
 
-The test connects to `localhost` on the default SSH port. On a server where sshd listens elsewhere, or is
-limited to other addresses, the test fails even if the configuration is correct. A failed test makes the
-script exit with an error but does not undo any change.
+The test connects to `localhost` on the first port sshd is configured for. On a server where sshd is limited
+to other addresses, the test fails even if the configuration is correct. A failed test makes the script exit
+with an error but does not undo any change.
 
 ### Do not lock yourself out
 
@@ -208,8 +236,10 @@ SKA has synced access to the server. Root can no longer log in with a password.
 - Keep the session you ran the script in open, and open a second one to test.
 - If the self-test login fails, the script prints and shows a lock-out warning. If only the SFTP part fails,
   it prints tips instead. In both cases fix the configuration before you close your session.
-- If `sshd -t` fails, the script stops with the new files in place and sshd not reloaded. Fix or remove the
-  drop-ins before sshd is restarted.
+- If `sshd -t` fails, or the script stops for another reason before that check, it puts the previous sshd
+  configuration back (drop-ins of older versions included), does not reload sshd and exits with an error.
+  Fix the cause shown in the output and run the script again. If putting it back fails, the script says so
+  and names the directory in `/tmp` that holds the copy.
 - Grant yourself access in SKA and confirm a successful sync and login before closing your last session.
 
 ## Add the server in SKA
