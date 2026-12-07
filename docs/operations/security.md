@@ -95,7 +95,9 @@ the user has to log in again. Two things delete them:
 - **PHP's garbage collection** deletes session files that have been idle longer than
   `session.gc_maxlifetime`. `core.php` makes it run on about one request in 1000
   (`gc_probability = 1`, `gc_divisor = 1000`) and sets `gc_maxlifetime` to `[security] session_timeout`, so
-  this never ends a session early. With `session_timeout = 0` it uses 30 days: a session that has not been
+  this never ends a session early. Where PHP cannot list the session directory (the default
+  `/var/lib/php/sessions` of the Debian packages, which only the cleanup job below may read), SKA leaves
+  PHP's own collection off and the cleanup job does the work. With `session_timeout = 0` it uses 30 days: a session that has not been
   used for that long ends even though the timeout is off.
 - **Debian and Ubuntu PHP packages** also run a cleanup job (`/usr/lib/php/sessionclean`, from cron or a
   systemd timer) every 30 minutes. It deletes session files older than the largest `session.gc_maxlifetime`

@@ -75,8 +75,19 @@ if(isset($config['session']['timeout']) && is_numeric($config['session']['timeou
 	$session_lifetime = max($session_lifetime, (int)$config['session']['timeout']);
 }
 ini_set('session.gc_maxlifetime', $session_lifetime);
-ini_set('session.gc_probability', 1);
-ini_set('session.gc_divisor', 1000);
+// PHP's own cleanup has to list the directory of the session files. Debian's default directory may be
+// written to but not listed (its cron job cleans it up instead); the cleanup then fails with a warning,
+// which this application turns into an error page for whoever makes that one request in a thousand.
+// So PHP only cleans up where it can.
+$session_dir = (string)ini_get('session.save_path');
+if(strpos($session_dir, ';') !== false) $session_dir = substr($session_dir, strrpos($session_dir, ';') + 1);
+if($session_dir === '') $session_dir = sys_get_temp_dir();
+if(ini_get('session.save_handler') == 'files' && !(is_dir($session_dir) && is_readable($session_dir))) {
+	ini_set('session.gc_probability', 0);
+} else {
+	ini_set('session.gc_probability', 1);
+	ini_set('session.gc_divisor', 1000);
+}
 require('router.php');
 require('routes.php');
 require('ldap.php');
