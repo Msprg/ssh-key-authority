@@ -256,7 +256,8 @@ function build_account_keyfile(Server $server, ServerAccount $account) {
 		if($is_group && $comment == 1) {
 			$keyfile .= "# === Start of rules applied due to membership in {$target->name} group ===\n";
 		}
-		$keyfile .= get_keys($set['rules'], $account->name, $hostname, $comment, $server);
+		// Key destination rules are matched against every name of the server
+		$keyfile .= get_keys($set['rules'], $account->name, $server->list_names(), $comment, $server);
 		if($is_group && $comment == 1) {
 			$keyfile .= "# === End of rules applied due to membership in {$target->name} group ===\n\n";
 		}
@@ -298,7 +299,7 @@ function build_ldap_user_keyfile(Server $server, User $user, $prefix = null) {
 	}
 	$username = str_replace('/', '', $user->uid);
 	$keyfile = sprintf(KEYFILE_HEADER, "LDAP user '{$user->uid}'", $config['web']['baseurl']);
-	$keys = $user->list_public_keys($username, $server->hostname, false);
+	$keys = $user->list_public_keys($username, $server->list_names(), false);
 	if(count($keys) == 0) {
 		return null;
 	}

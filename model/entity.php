@@ -92,9 +92,7 @@ abstract class Entity extends Record {
 			$safe_value = ($value === null) ? '' : (is_bool($value) ? ($value ? 'true' : 'false') : (string)$value);
 			$text .= ' Keys'.ucfirst($key).'="'.str_replace('"', '', $safe_value).'"';
 		}
-		openlog('keys', LOG_ODELAY, LOG_AUTH);
-		syslog($level, $text);
-		closelog();
+		keys_syslog($level, $text);
 	}
 
 	/**
@@ -226,7 +224,8 @@ abstract class Entity extends Record {
 	* for any of the keys that have destination rules applied.
 	* @todo this is perhaps an unintuitive place to do this kind of filtering
 	* @param string|null $account_name to filter for in the destination rules for each key
-	* @param string|null $hostname to filter for in the destination rules for each key
+	* @param string|string[]|null $hostname to filter for in the destination rules for each key; several
+	* names if the server has aliases (Server::list_names()): a rule that matches one of them applies
 	* @param bool|null $deleted true: only deleted keys, false: only active keys, null: all keys
 	* @return array of PublicKey objects
 	*/
@@ -269,9 +268,12 @@ abstract class Entity extends Record {
 					while($rule = $ruleresult->fetch_assoc()) {
 						$filter1 = '/^'.str_replace('\*', '.*', preg_quote($rule['account_name_filter'], '/')).'$/i';
 						$filter2 = '/^'.str_replace('\*', '.*', preg_quote($rule['hostname_filter'], '/')).'$/i';
-						if(preg_match($filter1, $account_name) && preg_match($filter2, $hostname)) {
-							$include = true;
-							break;
+						if(!preg_match($filter1, $account_name)) continue;
+						foreach((array)$hostname as $name) {
+							if(preg_match($filter2, $name)) {
+								$include = true;
+								break 2;
+							}
 						}
 					}
 				}

@@ -122,6 +122,54 @@ Key management has four values:
     wrote earlier stay in `/var/local/keys-sync/` and keep granting access. Decommission the server first if
     the keys have to go.
 
+### Aliases: one machine under several names
+
+A machine that is known under two names must still be one entry. Two entries for it collide: each sync owns
+the whole key directory on the machine and removes the files it does not know, so SKA refuses to sync to
+both ("Multiple hosts with same IP address" or "Multiple hosts with same host key").
+
+A server entry can therefore have aliases, which are further names of the same machine. You manage them in
+the Settings tab of the server, under "Aliases":
+
+- The server is found under each alias: in the server list search, under `/servers/<alias>` (which leads to
+  the server's page), and wherever a server name is typed.
+- No second entry can be added under a name that is an alias.
+- SKA connects to the hostname, not to an alias. To connect by another name, enter an alias of the server as
+  its hostname in the settings: the two names change places.
+- With [`hostname_verification`](../reference/configuration.md#security) switched on, the name the machine
+  reports may be the hostname or any alias.
+- A key destination rule (a key that is only valid for certain hostnames) applies when it matches the
+  hostname or any alias of the server.
+
+#### Turning a duplicate entry into an alias
+
+When a machine was added twice, open the entry that should go and use **Add as alias of ...**. The button is
+next to each colliding server in the red box at the top of the page, and the Settings tab has a field for
+any other server. SKA first shows what would happen and changes nothing until you confirm. Then:
+
+- The entry is removed and its hostname and aliases become aliases of the server you picked.
+- An account that only the removed entry has moves over as it is, with its access rules, keys, leaders and
+  group memberships.
+- An account that both have is combined. Access rules, keys, group memberships and leaders that the
+  remaining account lacks are moved to it; who granted a rule, when, and its options are kept. Where both
+  have a rule for the same user, group or account, the rule of the remaining server stays as it is. An
+  account that was deleted on the remaining server (or only asked for in an access request) but is in use on
+  the removed entry is made active. An account that was deleted on the removed entry is not taken over.
+- Other servers on which a moved or combined account has access get a sync as well.
+- Leaders, notes and the log move to the remaining server. Its settings apply; the confirmation page lists
+  the settings in which the two differ. LDAP access options of the removed entry are dropped.
+- A sync of the remaining server is requested.
+
+A decommissioned server cannot take part: combined with a server in use, either the keys of the machine
+would be removed or access that was switched off would come back. Change its key management first. If the
+entry that goes has key management disabled, the confirmation page warns that its accounts and rules start
+to grant access on the remaining server.
+
+Everything is done in one step or not at all, and it is logged on the server and on each account that
+changed. There is no undo: to separate the two again, remove the alias and add and set up the second server
+anew. Only use it for entries that are the same machine. Two different machines behind one address that
+are reached on different ports do not collide in the first place.
+
 ### Decommissioning a server
 
 Set key management to **Disabled - server has been decommissioned (remove all user access keys)** and save.

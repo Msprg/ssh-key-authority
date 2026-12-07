@@ -19,6 +19,7 @@ $last_sync_event = $this->get('last_sync_event');
 $json = new StdClass;
 $json->uuid = $server->uuid;
 $json->hostname = $server->hostname;
+$json->aliases = $server->list_aliases();
 $json->key_management = $server->key_management;
 $json->sync_status = $server->sync_status;
 $json->host_key = $server->host_key;

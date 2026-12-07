@@ -75,6 +75,16 @@ This document gives AI agents enough context to work safely in this repo.
   - Connection failures are fixed texts starting with "SSH connection failed" (`SSH::describe_connect_failure()`);
     the status text is logged as an event whenever it changes, so never put variable detail (errno text, timing)
     into it. Details go to the error log.
+- Server names: an entry has one hostname (what SKA connects to) and any number of aliases (`server_alias`),
+  further names of the same machine. A name is the hostname of one entry or an alias of one, never both;
+  `ServerDirectory::add_server()`, `Server::add_alias()` and the settings form enforce that in code. Names that
+  people type or that stand in a URL are resolved with `get_server_by_name()`; `get_server_by_hostname()` is for
+  the identity of an entry. "Add as alias of ..." (`ServerAliasMerge`) turns a duplicate entry into an alias:
+  it moves accounts (same entity, so rules, memberships and keys follow), combines accounts both entries have,
+  moves leaders, notes and the log, deletes the duplicate and queues a sync, all in one transaction. It is the
+  only place that deletes a server row, and it writes access rows directly (to keep who granted them and
+  when), so it logs "Access add", "Member add" and the like itself: a new table that hangs on a server or an
+  account needs a place there.
 - Records: `Record::update()` writes only the fields this object assigned or changed and refreshes the rest
   from the database. Jobs hold objects for minutes; writing a whole stale row back is what used to turn a fresh
   "Synced successfully" red and put a cleared host key back. Do not reintroduce "write whatever differs".
@@ -119,6 +129,7 @@ See `migrations/00x.php` for schema.
 - Keys: `public_key`
 - Access rules: `access`, `access_option`
 - Events/audit: `entity_event`, `server_event`
+- Server aliases: `server_alias` (other names of the machine behind a server entry)
 - Sync: `sync_request`, `external_key`, `sync_daemon` (one row, sign of life of the sync daemon)
 - Facts collected from target servers: `server_host_facts` (one JSON snapshot per server)
 

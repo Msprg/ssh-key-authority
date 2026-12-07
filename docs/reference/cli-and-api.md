@@ -242,7 +242,7 @@ counter is kept in the session (see [For users](../guide/users.md#failed-attempt
 | `/users/{username}/pubkeys/{id}.json`, `.txt` | One public key (same as `/pubkeys/{id}`) |
 | `/servers/{hostname}/accounts/{account}/pubkeys.json`, `.txt` | The keys of one server account |
 | `/servers.json` | Servers, filtered like the Servers page |
-| `/servers/{hostname}/status.json` | One server and its last sync result |
+| `/servers/{hostname}/status.json` | One server (with its `aliases`) and its last sync result |
 | `/servers/{hostname}/sync_status` | Sync state of a server and its accounts |
 | `/servers/{hostname}/accounts/{account}/sync_status` | Sync state of one account |
 | `/groups/{group}/members.json` | Direct members of a group |

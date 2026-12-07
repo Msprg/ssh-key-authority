@@ -788,7 +788,7 @@ class AccessTroubleshooter {
 		// key: one by somebody else, or a second upload by the same user that the rules let through
 		$own = array_diff_key($this->expected_lines, $this->blocked_keys);
 		$own_material = array();
-		foreach($this->subject->list_public_keys($account->name, $this->server->hostname, false) as $key) {
+		foreach($this->subject->list_public_keys($account->name, $this->server->list_names(), false) as $key) {
 			$own_material[$key->type.' '.$key->keydata] = true;
 		}
 		$foreign = array();
@@ -873,7 +873,7 @@ class AccessTroubleshooter {
 				// effect, and their registration of the key must be allowed for this account
 				if(!$this->has_effective_rule($other->owner, $this->account)) continue;
 				$allowed = false;
-				foreach($other->owner->list_public_keys($this->account->name, $this->server->hostname, false) as $candidate) {
+				foreach($other->owner->list_public_keys($this->account->name, $this->server->list_names(), false) as $candidate) {
 					if($candidate->id == $other->id) $allowed = true;
 				}
 				if(!$allowed) continue;
@@ -947,7 +947,7 @@ class AccessTroubleshooter {
 	 */
 	private function examine_keys(string $id, Entity $owner, string $account_name) {
 		$allowed = array();
-		foreach($owner->list_public_keys($account_name, $this->server->hostname, false) as $key) {
+		foreach($owner->list_public_keys($account_name, $this->server->list_names(), false) as $key) {
 			$allowed[$key->id] = true;
 		}
 		foreach($this->keys as $key) {

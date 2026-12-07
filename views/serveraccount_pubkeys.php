@@ -16,7 +16,7 @@
 ##
 
 try {
-	$server = $server_dir->get_server_by_hostname($router->vars['hostname']);
+	$server = $server_dir->get_server_by_name($router->vars['hostname']);
 	$account = $server->get_account_by_name($router->vars['account']);
 } catch(ServerAccountNotFoundException $e) {
 	require('views/error404.php');

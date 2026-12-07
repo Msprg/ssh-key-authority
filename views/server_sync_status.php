@@ -16,7 +16,7 @@
 ##
 
 try {
-	$server = $server_dir->get_server_by_hostname($router->vars['hostname']);
+	$server = $server_dir->get_server_by_name($router->vars['hostname']);
 } catch(ServerNotFoundException $e) {
 	require('views/error404.php');
 	die;

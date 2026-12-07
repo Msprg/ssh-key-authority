@@ -162,6 +162,9 @@
 							<?php } ?>
 							<td>
 								<a href="<?php outurl('/servers/'.urlencode($server->hostname)) ?>" class="server"><?php out($server->hostname) ?></a>
+								<?php if(!empty($server->aliases)) { ?>
+								<small class="text-muted server-aliases" title="Other names of this server">(<?php out(str_replace(' ', ', ', $server->aliases)) ?>)</small>
+								<?php } ?>
 								<?php if($this->get('admin') && $server->pending_requests > 0) { ?>
 								<a href="<?php outurl('/servers/'.urlencode($server->hostname)) ?>"><span class="badge" title="Pending requests"><?php out(number_format($server->pending_requests)) ?></span></a>
 								<?php } elseif(!$this->get('admin') && $this->get('active_user')->has_pending_requests_for_server($server)) { ?>

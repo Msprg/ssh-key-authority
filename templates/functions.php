@@ -72,6 +72,29 @@ function show_event($event) {
 	case 'Sync status change':
 		$details = 'Sync status: '.hesc($json->value);
 		break;
+	case 'Alias add':
+		$details = 'Added alias '.hesc($json->value);
+		if(isset($json->merged)) {
+			$details = 'Made '.hesc($json->value).' an alias of this server and took over what it held';
+			if(!empty($json->accounts_moved)) $details .= '; accounts moved here: '.hesc(str_replace(' ', ', ', $json->accounts_moved));
+			if(!empty($json->accounts_combined)) $details .= '; accounts combined: '.hesc(str_replace(' ', ', ', $json->accounts_combined));
+		}
+		break;
+	case 'Alias remove':
+		$details = 'Removed alias '.hesc($json->value);
+		break;
+	case 'Account move':
+		$details = 'Moved here from '.hesc($json->value).', which became an alias of '.hesc($json->to);
+		break;
+	case 'Account merge':
+		$details = 'Combined with the account of the same name on '.hesc($json->value).', which became an alias of this server';
+		if(isset($json->taken)) $details .= '; that account was not in use there, nothing was taken over';
+		if(!empty($json->kept_own)) {
+			$kept = array();
+			foreach(explode(' ', $json->kept_own) as $participant) $kept[] = show_event_participant($participant);
+			$details .= '; rules that both had were kept as they were here, for: '.implode(', ', $kept);
+		}
+		break;
 	case 'Supervision change':
 		// Findings of the scan for external keys that came or went (text from target servers: escaped)
 		$parts = array();

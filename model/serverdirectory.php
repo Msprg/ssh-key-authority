@@ -52,18 +52,45 @@ class ServerDirectory extends DBDirectory {
 	}
 
 	/**
+	* Run something that claims a server name (a hostname or an alias) while nobody else can claim one.
+	* That a name is the hostname of one entry or an alias of one, never both, spans two tables, so the
+	* database cannot keep it; the check and the write have to happen under this lock.
+	* @param callable $claim what to run
+	* @return mixed what $claim returns
+	*/
+	public function with_name_lock(callable $claim) {
+		$got = $this->database->query("SELECT GET_LOCK('ska_server_name', 15)")->fetch_row()[0];
+		if($got != 1) throw new RuntimeException('Could not get the lock for server names');
+		try {
+			return $claim();
+		} finally {
+			$this->database->query("SELECT RELEASE_LOCK('ska_server_name')");
+		}
+	}
+
+	/**
 	* Create the new server in the database.
 	* @param Server $server object to add
 	* @throws ServerAlreadyExistsException if a server with that hostname already exists
 	* @throws InvalidJumphostsException If the list of jumphosts is syntactically incorrect
 	*/
 	public function add_server(Server $server) {
+		return $this->with_name_lock(function() use ($server) { $this->add_server_locked($server); });
+	}
+
+	private function add_server_locked(Server $server) {
 		$hostname = $server->hostname;
 		$port = $server->port;
 		$key_scan = $server->key_scan;
 		$jumphosts = $server->jumphosts;
 		if (! Server::jumphosts_valid($jumphosts)) {
 			throw new InvalidJumphostsException();
+		}
+		try {
+			$known = $this->get_server_by_alias($hostname);
+			// The machine is there already under another name; a second entry for it would collide
+			throw new ServerAlreadyExistsException("Server {$hostname} already exists as an alias of {$known->hostname}");
+		} catch(ServerNotFoundException $e) {
 		}
 		try {
 			$stmt = $this->database->prepare("INSERT INTO server SET hostname = ?, port = ?, key_scan = ?, jumphosts = ?");
@@ -125,6 +152,38 @@ class ServerDirectory extends DBDirectory {
 	}
 
 	/**
+	* Get the server that has the given name as an alias.
+	* @param string $hostname alias to look for
+	* @return Server that is also known under this name
+	* @throws ServerNotFoundException if no server has this alias
+	*/
+	public function get_server_by_alias($hostname) {
+		$stmt = $this->database->prepare("SELECT server.* FROM server_alias INNER JOIN server ON server.id = server_alias.server_id WHERE server_alias.hostname = ?");
+		$stmt->bind_param('s', $hostname);
+		$stmt->execute();
+		$result = $stmt->get_result();
+		$row = $result->fetch_assoc();
+		$stmt->close();
+		if(!$row) throw new ServerNotFoundException('Server does not exist');
+		return new Server($row['id'], $row);
+	}
+
+	/**
+	* Get a server by any of its names: its hostname or one of its aliases. This is for names that people
+	* type or that stand in an address; what identifies an entry is its hostname.
+	* @param string $name hostname or alias
+	* @return Server known under this name
+	* @throws ServerNotFoundException if no server is known under this name
+	*/
+	public function get_server_by_name($name) {
+		try {
+			return $this->get_server_by_hostname($name);
+		} catch(ServerNotFoundException $e) {
+			return $this->get_server_by_alias($name);
+		}
+	}
+
+	/**
 	* Get a server from the database by its uuid.
 	* @param string $uuid of server
 	* @return Server with specified uuid
@@ -161,9 +220,11 @@ class ServerDirectory extends DBDirectory {
 			if ($value !== null) {
 				switch($field) {
 				case 'hostname':
-					$where[] = "hostname REGEXP ?";
+					// A server is found by any of its names
+					$where[] = "server.hostname REGEXP ? OR EXISTS (SELECT 1 FROM server_alias WHERE server_alias.server_id = server.id AND server_alias.hostname REGEXP ?)";
 					$params[] = $value;
-					$types .= 's';
+					$params[] = $value;
+					$types .= 'ss';
 					break;
 				case 'ip_address':
 				case 'host_key':
@@ -206,6 +267,10 @@ class ServerDirectory extends DBDirectory {
 				$fields[] = "COUNT(DISTINCT access_request.source_entity_id) AS pending_requests";
 				$joins['accounts'] = "LEFT JOIN server_account ON server_account.server_id = server.id";
 				$joins['requests'] = "LEFT JOIN access_request ON access_request.dest_entity_id = server_account.entity_id";
+				break;
+			case 'aliases':
+				// For display only: the other names of the server, separated by spaces (a name has none)
+				$fields[] = "(SELECT GROUP_CONCAT(server_alias.hostname ORDER BY server_alias.hostname SEPARATOR ' ') FROM server_alias WHERE server_alias.server_id = server.id) AS aliases";
 				break;
 			case 'admins':
 				// For display only, read with parse_admins(). A leader that is an inactive user is listed too
@@ -256,5 +321,6 @@ class ServerDirectory extends DBDirectory {
 
 class ServerNotFoundException extends Exception {}
 class ServerAlreadyExistsException extends Exception {}
+class ServerNameTakenException extends Exception {}
 class InvalidJumphostsException extends Exception {}
 class ServerSearchInvalidRegexpException extends Exception {}

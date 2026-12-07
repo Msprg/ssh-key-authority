@@ -247,7 +247,7 @@ if(isset($_POST['add_server'])) {
 	$defaults['ip_address'] = null;
 	$filter = simplify_search($defaults, $_GET);
 	try {
-		$servers = $server_dir->list_servers(array('pending_requests', 'admins'), $filter);
+		$servers = $server_dir->list_servers(array('pending_requests', 'admins', 'aliases'), $filter);
 	} catch(ServerSearchInvalidRegexpException $e) {
 		$servers = array();
 		$alert = new UserAlert;

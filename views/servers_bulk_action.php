@@ -64,7 +64,7 @@ if (!$active_user->admin) {
 $server_names = $_POST['selected_servers'] ?? [];
 $selected_servers = array_map(function($name) {
 	global $server_dir;
-	return $server_dir->get_server_by_hostname($name);
+	return $server_dir->get_server_by_name($name);
 }, $server_names);
 
 $content = null;

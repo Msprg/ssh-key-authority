@@ -128,6 +128,15 @@ a.supervision-note:focus {
 	text-decoration: none;
 }
 
+/* "Add as alias of ..." next to a colliding server */
+form.alias-of {
+	display: inline-block;
+	margin-left: 0.5em;
+}
+ul.alias-plan li {
+	margin-bottom: 0.4em;
+}
+
 /* Since when the sync status on the server page has been standing */
 .sync-status-date {
 	padding: 0 0.5em;

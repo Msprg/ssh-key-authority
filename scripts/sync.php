@@ -89,7 +89,7 @@ if(isset($options['all'])) {
 	foreach($hostnames as $hostname) {
 		$hostname = trim($hostname);
 		try {
-			$servers[] = $server_dir->get_server_by_hostname($hostname);
+			$servers[] = $server_dir->get_server_by_name($hostname);
 		} catch(ServerNotFoundException $e) {
 			echo "Error: hostname '$hostname' not found\n";
 			exit(1);

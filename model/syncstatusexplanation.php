@@ -210,7 +210,7 @@ class SyncStatusExplanation {
 			return array(
 				'meaning' => "{$host} resolves to ".($address ?: 'an address')." and is reached on port {$port}. The same is true of: {$others}. SSH Key Authority cannot tell which entry is meant and refuses to sync to any of them.",
 				'steps' => array(
-					"If these entries are the same machine under several names, keep one and remove the others (or set them to a key management other than SSH Key Authority).",
+					"If these entries are the same machine under several names, keep one and make the others aliases of it: an administrator opens an entry that should go and uses \"Add as alias of ...\" in the red box on its page. Its accounts, access rules and leaders are moved to the entry that stays.",
 					"If they are different machines, the DNS records are wrong: each name has to resolve to its own address.",
 					"The other entries show the same message after their next sync.",
 				));
@@ -221,7 +221,7 @@ class SyncStatusExplanation {
 				'meaning' => "{$host} presents an SSH host key that is also on record for: {$others}. Machines with the same host key cannot be told apart, so SSH Key Authority refuses to sync to them.",
 				'steps' => array(
 					"If they are different machines, they were probably cloned from one image. Regenerate the host keys on all but one (rm /etc/ssh/ssh_host_*; ssh-keygen -A; restart sshd). Then, for each changed server: {$clear}.",
-					"If they are the same machine registered several times, keep one entry and remove the others.",
+					"If they are the same machine registered several times, keep one entry and make the others aliases of it: an administrator opens an entry that should go and uses \"Add as alias of ...\" in the red box on its page. Its accounts, access rules and leaders are moved to the entry that stays.",
 					"If the machines have to share their host keys, an administrator of SSH Key Authority can switch this check off (host_key_collision_protection = 0 in the configuration).",
 				));
 		}
@@ -237,7 +237,7 @@ class SyncStatusExplanation {
 				'meaning' => "The server does not agree that it is called {$host}: the names it accepts are {$accepted}. Nothing was synced, as this may not be the server that was meant.",
 				'steps' => array(
 					$how,
-					"If the server is known under another name, the host name of this entry has to be changed (\"Settings\" tab).",
+					"If the server is known under another name, an administrator can add that name as an alias of this entry (\"Settings\" tab, \"Aliases\"): the server may then report its hostname or any alias. Or the host name of this entry is changed.",
 				));
 		}
 		if(preg_match('/^(\d+) accounts? failed to sync$/', $message, $matches)) {

@@ -263,7 +263,9 @@ requests another one. A failed sync is retried after 30 minutes.
 ### What the sync checks before writing
 
 1. **IP address**: SKA resolves the hostname. If another managed server has the same IP address, port and jump
-   hosts, both are refused with "Multiple hosts with same IP address: ...", naming the other one.
+   hosts, both are refused with "Multiple hosts with same IP address: ...", naming the other one. If both are
+   the same machine, make one entry an
+   [alias](../guide/administrators.md#aliases-one-machine-under-several-names) of the other.
 2. **Host key**: SKA accepts the host key that a new server presents and stores it once the login (3) and
    the collision check (4) have passed. Later connections must
    present the same key, or the sync fails with "SSH host key verification failed". The first key is trusted

@@ -204,7 +204,8 @@ machines that share host keys trigger it too; regenerate their host keys rather 
 
 Independently of this setting, a sync is refused with "Multiple hosts with same IP address: ...", naming the
 other servers, if another server with key management enabled resolves to the same IP address with the same
-port and jumphosts.
+port and jumphosts. One machine under several names has to be one entry with
+[aliases](../guide/administrators.md#aliases-one-machine-under-several-names).
 
 A collision concerns every entry involved. The other servers get one sync queued, so that each of them shows
 the message and none keeps saying "Synced successfully". The exception is a host key seen for the first

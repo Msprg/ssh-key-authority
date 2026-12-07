@@ -45,7 +45,7 @@ if(isset($_POST['troubleshoot']) || isset($_POST['refresh'])) {
 	if(isset($_POST['refresh'])) {
 		// Facts about a server are collected at the end of each sync, so request one
 		try {
-			$server = $server_dir->get_server_by_hostname($hostname);
+			$server = $server_dir->get_server_by_name($hostname);
 			if($server->key_management == 'keys') {
 				$server->sync_access();
 				$url .= '&wait=1';
@@ -77,7 +77,7 @@ $problems = array();
 $server = null;
 if($input['server'] !== '') {
 	try {
-		$server = $server_dir->get_server_by_hostname($input['server']);
+		$server = $server_dir->get_server_by_name($input['server']);
 		$content->set('server_accounts', $server->list_accounts());
 	} catch(ServerNotFoundException $e) {
 		$problems[] = 'There is no server "'.$input['server'].'" in SKA.';

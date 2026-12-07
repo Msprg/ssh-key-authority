@@ -20,6 +20,12 @@ try {
 	$server = $server_dir->get_server_by_hostname($router->vars['hostname']);
 } catch(ServerNotFoundException $e) {
 	try {
+		// Another name of a server leads to the page of that server
+		$server = $server_dir->get_server_by_alias($router->vars['hostname']);
+		redirect('/servers/'.urlencode($server->hostname).(isset($router->vars['format']) ? '/status.'.urlencode($router->vars['format']) : ''));
+	} catch(ServerNotFoundException $e) {
+	}
+	try {
 		$server = $server_dir->get_server_by_uuid($router->vars['hostname']);
 		redirect('/servers/'.urlencode($server->hostname));
 	} catch(ServerNotFoundException $e) {
@@ -89,12 +95,108 @@ if(isset($_POST['sync'])) {
 		$account_to_delete->update();
 	}
 	redirect('#accounts');
+} elseif(isset($_POST['add_alias']) && $active_user->admin) {
+	$alias = trim($_POST['alias']);
+	$alert = new UserAlert;
+	try {
+		$server->add_alias($alias);
+		$alert->content = "Alias added: ".$alias;
+	} catch(InvalidArgumentException $e) {
+		$alert->content = "\"".$alias."\" doesn't look like a valid hostname.";
+		$alert->class = 'danger';
+	} catch(ServerNameTakenException $e) {
+		$owner = $e->getMessage();
+		if($owner == $server->hostname) {
+			$alert->content = hesc($alias).' is a name of this server already.';
+		} else {
+			// The other entry cannot simply lose its name: what it holds has to go somewhere
+			$alert->content = 'There is a server under the name '.hesc($alias).' already: <a href="'.rrurl('/servers/'.urlencode($owner)).'" class="alert-link">'.hesc($owner).'</a>. If it is the same machine, open it and use "Add as alias of '.hesc($server->hostname).'" in its settings; its accounts and access rules are then moved here.';
+		}
+		$alert->escaping = ESC_NONE;
+		$alert->class = 'danger';
+	}
+	$active_user->add_alert($alert);
+	redirect('#settings');
+} elseif(isset($_POST['delete_alias']) && $active_user->admin) {
+	if($server->delete_alias($_POST['delete_alias'])) {
+		$alert = new UserAlert;
+		$alert->content = "Alias removed: ".$_POST['delete_alias'];
+		$active_user->add_alert($alert);
+	}
+	redirect('#settings');
+} elseif((isset($_POST['alias_of']) || isset($_POST['alias_of_confirm'])) && $active_user->admin) {
+	// "Add as alias of ...": this entry becomes another name of the entry that is named, which takes over
+	// what this one holds. The first request shows what would happen, the second one does it.
+	$keeper_name = trim(isset($_POST['alias_of_confirm']) ? $_POST['alias_of_confirm'] : $_POST['alias_of']);
+	try {
+		$keeper = $server_dir->get_server_by_name($keeper_name);
+	} catch(ServerNotFoundException $e) {
+		$keeper = null;
+	}
+	if(is_null($keeper) || $keeper->deleted || $keeper->id == $server->id) {
+		$alert = new UserAlert;
+		$alert->content = is_null($keeper) || $keeper->deleted ? "There is no server named \"".$keeper_name."\"." : "A server cannot be an alias of itself.";
+		$alert->class = 'danger';
+		$active_user->add_alert($alert);
+		redirect('#settings');
+	}
+	if($keeper->key_management == 'decommissioned' || $server->key_management == 'decommissioned') {
+		// A decommissioned entry stands for "remove all keys from this machine". Combined with an entry
+		// that is in use, either the keys of the machine would be removed or access that was switched
+		// off would come back, so somebody has to say first what the entry is now.
+		$decommissioned = $keeper->key_management == 'decommissioned' ? $keeper : $server;
+		$alert = new UserAlert;
+		$alert->content = hesc($decommissioned->hostname).' is decommissioned, so it cannot be combined with another server as it is. Change its key management in <a href="'.rrurl('/servers/'.urlencode($decommissioned->hostname)).'#settings" class="alert-link">its settings</a> first (to "Disabled" if it should just stop being a separate entry), then try again.';
+		$alert->escaping = ESC_NONE;
+		$alert->class = 'danger';
+		$active_user->add_alert($alert);
+		redirect('#settings');
+	}
+	$merge = new ServerAliasMerge($server, $keeper);
+	if(isset($_POST['alias_of_confirm'])) {
+		$former_name = $server->hostname;
+		try {
+			$merge->execute();
+		} catch(Throwable $e) {
+			error_log("Making {$former_name} an alias of {$keeper->hostname} failed: ".get_class($e).": ".$e->getMessage());
+			$alert = new UserAlert;
+			$alert->content = "Could not make this server an alias of ".$keeper->hostname.". Nothing was changed; the reason is in the error log.";
+			$alert->class = 'danger';
+			$active_user->add_alert($alert);
+			redirect();
+		}
+		$alert = new UserAlert;
+		$alert->content = hesc($former_name).' is now an alias of this server. Its accounts, access rules and leaders were moved here, and a sync has been requested.';
+		$alert->escaping = ESC_NONE;
+		$active_user->add_alert($alert);
+		redirect('/servers/'.urlencode($keeper->hostname));
+	}
+	$content = new PageSection('server_alias_confirm');
+	$content->set('server', $server);
+	$content->set('keeper', $keeper);
+	$content->set('plan', $merge->plan());
 } elseif(isset($_POST['edit_server']) && $active_user->admin) {
 	$hostname = trim($_POST['hostname']);
 	$jumphosts = trim($_POST['jumphosts']);
+	// A name that is an alias: of this server, then the two names change places; of another one, then it
+	// cannot be the hostname of this one
+	$alias_owner = null;
+	if($hostname != $server->hostname) {
+		try {
+			$alias_owner = $server_dir->get_server_by_alias($hostname);
+		} catch(ServerNotFoundException $e) {
+		}
+	}
 	if(!Server::hostname_valid($hostname)) {
 		$content = new PageSection('invalid_hostname');
 		$content->set('hostname', $hostname);
+	} else if(!is_null($alias_owner) && $alias_owner->id != $server->id) {
+		$alert = new UserAlert;
+		$alert->content = hesc($hostname).' is an alias of <a href="'.rrurl('/servers/'.urlencode($alias_owner->hostname)).'" class="alert-link">'.hesc($alias_owner->hostname).'</a> and cannot be the hostname of this server. Nothing was saved.';
+		$alert->escaping = ESC_NONE;
+		$alert->class = 'danger';
+		$active_user->add_alert($alert);
+		redirect('#settings');
 	} else if (!Server::jumphosts_valid($jumphosts)) {
 		$content = new PageSection('invalid_jumphosts');
 		$content->set('jumphosts', $jumphosts);
@@ -115,6 +217,7 @@ if(isset($_POST['sync'])) {
 			}
 		}
 		$server->update_ldap_access_options($options);
+		$former_hostname = $server->hostname;
 		$server->hostname = $hostname;
 		$server->port = $_POST['port'];
 		if($_POST['host_key'] == '') $server->host_key = null;
@@ -142,7 +245,8 @@ if(isset($_POST['sync'])) {
 		$server->history_username_env_mode = $history_username_env_mode;
 		$server->history_username_env_format = $history_username_env_format;
 		try {
-			$server->update();
+			// If the new hostname was an alias of this server, the former hostname takes its place
+			$server->update_with_names($former_hostname);
 			$alert = new UserAlert;
 			$alert->content = "Settings saved.";
 			$active_user->add_alert($alert);
@@ -150,6 +254,13 @@ if(isset($_POST['sync'])) {
 		} catch(UniqueKeyViolationException $e) {
 			$content = new PageSection('unique_key_violation');
 			$content->set('exception', $e);
+		} catch(ServerNameTakenException $e) {
+			$alert = new UserAlert;
+			$alert->content = hesc($hostname).' is a name of <a href="'.rrurl('/servers/'.urlencode($e->getMessage())).'" class="alert-link">'.hesc($e->getMessage()).'</a> already. Nothing was saved.';
+			$alert->escaping = ESC_NONE;
+			$alert->class = 'danger';
+			$active_user->add_alert($alert);
+			redirect('/servers/'.urlencode($former_hostname).'#settings');
 		}
 	}
 } elseif(isset($_POST['edit_server']) && $server_admin && $server_admin_can_reset_host_key) {
@@ -165,7 +276,7 @@ if(isset($_POST['sync'])) {
 		break;
 	case 'server_account':
 		try {
-			$server_remote = $server_dir->get_server_by_hostname($_POST['hostname_remote']);
+			$server_remote = $server_dir->get_server_by_name($_POST['hostname_remote']);
 			$from = $server_remote->get_account_by_name($_POST['account_remote']);
 			$from_description = " from {$from->name}@{$server_remote->hostname}";
 		} catch(ServerNotFoundException $e) {
@@ -311,6 +422,7 @@ if(isset($_POST['sync'])) {
 		$content->set('access_accounts', $access_accounts);
 		$content->set('server_admin', $server_admin);
 		$content->set('server_admins', $server_admins);
+		$content->set('aliases', $server->list_aliases());
 		$content->set('server_accounts', $server_accounts);
 		$content->set('server_log', $server->get_log_including_accounts());
 		$content->set('server_notes', $server->list_notes());

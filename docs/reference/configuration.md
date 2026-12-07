@@ -160,8 +160,8 @@ itself:
 | Value | Check |
 |---|---|
 | `0` | No hostname check. |
-| `1` | The output of `/bin/hostname -f` on the server must equal the hostname in SKA. |
-| `2` | The hostname must be one of the lines of `/var/local/keys-sync/.hostnames`. If that file cannot be read, `hostname -f` is used instead. |
+| `1` | The output of `/bin/hostname -f` on the server must equal the hostname in SKA or one of the server's aliases. |
+| `2` | The hostname or one of the aliases must be one of the lines of `/var/local/keys-sync/.hostnames`. If that file cannot be read, `hostname -f` is used instead. |
 | `3` | As `2`, but the sync aborts if `/var/local/keys-sync/.hostnames` cannot be read. |
 
 A failed check aborts the sync with "Hostname check failed (allowed: ...)". Level `3` means a server is only

@@ -44,9 +44,7 @@ class Server extends Record {
 			$safe_value = ($value === null) ? '' : (is_bool($value) ? ($value ? 'true' : 'false') : (string)$value);
 			$text .= ' Keys'.ucfirst($key).'="'.str_replace('"', '', $safe_value).'"';
 		}
-		openlog('keys', LOG_ODELAY, LOG_AUTH);
-		syslog($level, $text);
-		closelog();
+		keys_syslog($level, $text);
 	}
 
 	/**
@@ -679,12 +677,127 @@ class Server extends Record {
 				$output = $connection->exec('/bin/hostname -f');
 				$allowed_hostnames = array(trim($output));
 			}
-			if(!in_array($this->hostname, $allowed_hostnames)) {
+			// The machine may call itself by any of the names it is known under here
+			if(empty(array_intersect($this->list_names(), $allowed_hostnames))) {
 				throw new SSHException("Hostname check failed (allowed: ".implode(", ", $allowed_hostnames).").");
 			}
 		}
 
 		return $connection;
+	}
+
+	/**
+	 * @return string[] the other names this machine is known under, sorted
+	 */
+	public function list_aliases(): array {
+		if(is_null($this->id)) return array();
+		$stmt = $this->database->prepare("SELECT hostname FROM server_alias WHERE server_id = ? ORDER BY hostname");
+		$stmt->bind_param('d', $this->id);
+		$stmt->execute();
+		$result = $stmt->get_result();
+		$aliases = array();
+		while($row = $result->fetch_row()) $aliases[] = $row[0];
+		$stmt->close();
+		return $aliases;
+	}
+
+	/**
+	 * @return string[] every name of this machine: the hostname first, then the aliases
+	 */
+	public function list_names(): array {
+		return array_merge(array($this->hostname), $this->list_aliases());
+	}
+
+	/**
+	 * Record another name of this machine. A name belongs to one entry only, as its hostname or as an
+	 * alias: a second entry under the other name is what makes two entries collide.
+	 *
+	 * @param string $hostname the other name
+	 * @throws InvalidArgumentException if this is not a hostname
+	 * @throws ServerNameTakenException if a server is known under this name already; the message names it
+	 */
+	public function add_alias(string $hostname) {
+		global $server_dir;
+		return $server_dir->with_name_lock(function() use ($hostname) { $this->add_alias_locked($hostname); });
+	}
+
+	private function add_alias_locked(string $hostname) {
+		global $server_dir;
+		if(is_null($this->id)) throw new BadMethodCallException('Server must be in directory before aliases can be added');
+		if(!self::hostname_valid($hostname) || strlen($hostname) > 150) throw new InvalidArgumentException('Not a valid hostname');
+		try {
+			$owner = $server_dir->get_server_by_name($hostname);
+			throw new ServerNameTakenException($owner->hostname);
+		} catch(ServerNotFoundException $e) {
+		}
+		try {
+			$stmt = $this->database->prepare("INSERT INTO server_alias SET server_id = ?, hostname = ?");
+			$stmt->bind_param('ds', $this->id, $hostname);
+			$stmt->execute();
+			$stmt->close();
+		} catch(mysqli_sql_exception $e) {
+			// Somebody else added it in the same moment
+			if($e->getCode() == 1062) throw new ServerNameTakenException($server_dir->get_server_by_alias($hostname)->hostname);
+			throw $e;
+		}
+		$this->log(array('action' => 'Alias add', 'value' => $hostname));
+	}
+
+	/**
+	 * Store the settings of this server when its hostname may have changed. A new hostname must not be a
+	 * name of another server. If it is an alias of this one, the two names change places: the former
+	 * hostname becomes an alias. All of it or nothing.
+	 *
+	 * @param string $former_hostname the hostname before the change
+	 * @throws ServerNameTakenException if another server is known under the new hostname; the message names it
+	 * @throws UniqueKeyViolationException from update()
+	 */
+	public function update_with_names(string $former_hostname) {
+		global $server_dir;
+		$hostname = $this->hostname;
+		if($hostname == $former_hostname) {
+			$this->update();
+			return;
+		}
+		$server_dir->with_name_lock(function() use ($hostname, $former_hostname, $server_dir) {
+			$own_alias = false;
+			try {
+				$owner = $server_dir->get_server_by_alias($hostname);
+				if($owner->id != $this->id) throw new ServerNameTakenException($owner->hostname);
+				$own_alias = true;
+			} catch(ServerNotFoundException $e) {
+			}
+			$this->database->begin_transaction();
+			try {
+				$this->update();
+				if($own_alias) {
+					$this->delete_alias($hostname);
+					$stmt = $this->database->prepare("INSERT INTO server_alias SET server_id = ?, hostname = ?");
+					$stmt->bind_param('ds', $this->id, $former_hostname);
+					$stmt->execute();
+					$stmt->close();
+					$this->log(array('action' => 'Alias add', 'value' => $former_hostname));
+				}
+				$this->database->commit();
+			} catch(Throwable $e) {
+				$this->database->rollback();
+				throw $e;
+			}
+		});
+	}
+
+	/**
+	 * @param string $hostname alias to remove
+	 * @return bool false if this server has no such alias
+	 */
+	public function delete_alias(string $hostname): bool {
+		$stmt = $this->database->prepare("DELETE FROM server_alias WHERE server_id = ? AND hostname = ?");
+		$stmt->bind_param('ds', $this->id, $hostname);
+		$stmt->execute();
+		$removed = $stmt->affected_rows > 0;
+		$stmt->close();
+		if($removed) $this->log(array('action' => 'Alias remove', 'value' => $hostname));
+		return $removed;
 	}
 
 	/**

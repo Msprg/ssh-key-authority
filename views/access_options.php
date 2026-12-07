@@ -17,7 +17,7 @@
 
 if(isset($router->vars['hostname'])) {
 	try {
-		$server = $server_dir->get_server_by_hostname($router->vars['hostname']);
+		$server = $server_dir->get_server_by_name($router->vars['hostname']);
 		$server_admin = $active_user->admin_of($server);
 		$account_admin = false;
 		if(!$server_admin && !$active_user->admin) {

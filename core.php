@@ -107,6 +107,22 @@ function log_exception($e, $context = null) {
 }
 
 // Convert all non-fatal errors into exceptions
+/**
+ * Send an event to syslog (ident "keys", facility auth). While $deferred_syslog is an array the lines are
+ * collected there instead: something that runs in a database transaction sends them after the commit and
+ * drops them after a rollback, so that syslog does not report what never took effect.
+ */
+function keys_syslog($level, $text) {
+	global $deferred_syslog;
+	if(is_array($deferred_syslog)) {
+		$deferred_syslog[] = array($level, $text);
+		return;
+	}
+	openlog('keys', LOG_ODELAY, LOG_AUTH);
+	syslog($level, $text);
+	closelog();
+}
+
 function exception_error_handler($errno, $errstr, $errfile, $errline) {
 	throw new ErrorException($errstr, $errno, 0, $errfile, $errline);
 }

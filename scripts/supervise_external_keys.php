@@ -139,7 +139,15 @@ foreach ($servers as $listed_server) {
 	$supervision_error = ($error_string === "") ? null : $error_string;
 	if ($supervision_error !== $stored_error) {
 		$server->key_supervision_error = $supervision_error;
-		$server->update();
+		try {
+			$server->update();
+		} catch (Exception $e) {
+			// The entry went away while it was being scanned (it became an alias of another entry)
+			echo "Result not stored: {$e->getMessage()}\n";
+			unset($keys[$server->id]);
+			$unscanned_servers[$server->id] = true;
+			continue;
+		}
 	}
 	if ($ssh !== null) {
 		// Snapshot of sshd configuration and key directory for the "Troubleshoot access" tool. This script

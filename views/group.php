@@ -40,7 +40,7 @@ function find_server_accounts(string $text, array &$errors): array {
 			continue;
 		}
 		try {
-			$server = $server_dir->get_server_by_hostname($matches[2]);
+			$server = $server_dir->get_server_by_name($matches[2]);
 			$accounts[] = $server->get_account_by_name($matches[1]);
 		} catch(ServerNotFoundException $e) {
 			$errors[] = "Line $line_num: Server \"{$matches[2]}\" could not be found.";
@@ -96,7 +96,7 @@ if(isset($_POST['add_admin']) && ($active_user->admin)) {
 		}
 	} elseif(isset($_POST['account'])) {
 		try {
-			$server = $server_dir->get_server_by_hostname(trim($_POST['hostname']));
+			$server = $server_dir->get_server_by_name(trim($_POST['hostname']));
 			$entity = $server->get_account_by_name(trim($_POST['account']));
 		} catch(ServerNotFoundException $e) {
 			$content = new PageSection('server_not_found');
@@ -170,7 +170,7 @@ if(isset($_POST['add_admin']) && ($active_user->admin)) {
 		}
 	} elseif(isset($_POST['account'])) {
 		try {
-			$server = $server_dir->get_server_by_hostname(trim($_POST['hostname']));
+			$server = $server_dir->get_server_by_name(trim($_POST['hostname']));
 			$entity = $server->get_account_by_name(trim($_POST['account']));
 		} catch(ServerNotFoundException $e) {
 			$content = new PageSection('server_not_found');

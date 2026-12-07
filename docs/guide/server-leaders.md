@@ -238,7 +238,9 @@ Each account has its own status:
 | Pending | A sync of the account or the whole server is queued. |
 
 The page also warns when the hostname resolves to the same IP address (and port) as another managed server, when
-another managed server has the same host key, and when the scan for unmanaged keys failed. See
+another managed server has the same host key, and when the scan for unmanaged keys failed. If the other entry is
+the same machine under another name, an administrator can
+[make one an alias of the other](administrators.md#aliases-one-machine-under-several-names). See
 [Unmanaged keys](external-keys.md).
 
 ### Triggering a sync

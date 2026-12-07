@@ -16,7 +16,7 @@
 ##
 
 try {
-	$server = $server_dir->get_server_by_hostname($router->vars['hostname']);
+	$server = $server_dir->get_server_by_name($router->vars['hostname']);
 	$server_admin = $active_user->admin_of($server);
 	$account_admin = false;
 	if(!$server_admin && !$active_user->admin) {
@@ -62,7 +62,7 @@ if(isset($_POST['add_access']) && ($server_admin || $account_admin || $active_us
 		}
 	} elseif(isset($_POST['account'])) {
 		try {
-			$remoteserver = $server_dir->get_server_by_hostname(trim($_POST['hostname']));
+			$remoteserver = $server_dir->get_server_by_name(trim($_POST['hostname']));
 			$entity = $remoteserver->get_account_by_name(trim($_POST['account']));
 		} catch(ServerNotFoundException $e) {
 			$content = new PageSection('server_not_found');

@@ -17,6 +17,9 @@
 ##
 ?>
 <h1><span class="glyphicon glyphicon-hdd" title="Server"></span> <?php out($this->get('server')->hostname)?><?php if($this->get('server')->key_management == 'decommissioned') out(' <span class="label label-default">Inactive</span>', ESC_NONE) ?></h1>
+<?php if(count($this->get('aliases')) > 0) { ?>
+<p class="server-aliases text-muted">Also known as: <?php out(implode(', ', $this->get('aliases'))) ?></p>
+<?php } ?>
 <?php if($this->get('server')->key_management == 'keys' || $this->get('server')->key_management == 'decommissioned') { ?>
 <?php if(!is_null(SyncDaemonStatus::warning())) { ?>
 <div class="alert alert-danger sync-daemon-warning">
@@ -61,13 +64,21 @@
 	<p>The hostname <?php out($this->get('server')->hostname)?> resolves to the same IP address as the following:</p>
 	<ul>
 		<?php foreach($this->get('matching_servers_by_ip') as $matched_server) { ?>
-		<li><a href="<?php outurl('/servers/'.urlencode($matched_server->hostname))?>" class="server alert-link"><?php out($matched_server->hostname)?></a></li>
+		<li>
+			<a href="<?php outurl('/servers/'.urlencode($matched_server->hostname))?>" class="server alert-link"><?php out($matched_server->hostname)?></a>
+			<?php if($this->get('admin')) { ?>
+			<form method="post" action="<?php outurl($this->data->relative_request_url)?>" class="form-inline alias-of">
+				<?php out($this->get('active_user')->get_csrf_field(), ESC_NONE) ?>
+				<button type="submit" name="alias_of" value="<?php out($matched_server->hostname)?>" class="btn btn-default btn-xs">Add as alias of <?php out($matched_server->hostname)?>&hellip;</button>
+			</form>
+			<?php } ?>
+		</li>
 		<?php } ?>
 	</ul>
 	<?php if($this->get('server')->key_management == 'decommissioned') { ?>
 	<p>SSH Key Authority will not remove the keys from this decommissioned server while a server it still manages has the same address: it would be removing the keys of that server.</p>
 	<?php } else { ?>
-	<p>SSH Key Authority refuses to sync to any of these servers until only one entry remains for this address. If they are the same machine registered more than once, remove the extra entries.</p>
+	<p>SSH Key Authority refuses to sync to any of these servers until only one entry remains for this address.<?php if($this->get('admin')) { ?> If they are the same machine registered under more than one name, use "Add as alias of &hellip;": this entry then becomes another name of the entry you pick, which takes over its accounts, access rules and leaders. You see what will be moved before anything is changed.<?php } else { ?> If they are the same machine registered under more than one name, an administrator can make one entry an alias of the other.<?php } ?></p>
 	<?php } ?>
 </div>
 <?php } ?>
@@ -76,13 +87,21 @@
 	<p>The server has the same SSH host key as the following:</p>
 	<ul>
 		<?php foreach($this->get('matching_servers_by_host_key') as $matched_server) { ?>
-		<li><a href="<?php outurl('/servers/'.urlencode($matched_server->hostname))?>" class="server alert-link"><?php out($matched_server->hostname)?></a></li>
+		<li>
+			<a href="<?php outurl('/servers/'.urlencode($matched_server->hostname))?>" class="server alert-link"><?php out($matched_server->hostname)?></a>
+			<?php if($this->get('admin')) { ?>
+			<form method="post" action="<?php outurl($this->data->relative_request_url)?>" class="form-inline alias-of">
+				<?php out($this->get('active_user')->get_csrf_field(), ESC_NONE) ?>
+				<button type="submit" name="alias_of" value="<?php out($matched_server->hostname)?>" class="btn btn-default btn-xs">Add as alias of <?php out($matched_server->hostname)?>&hellip;</button>
+			</form>
+			<?php } ?>
+		</li>
 		<?php } ?>
 	</ul>
 	<?php if($this->get('server')->key_management == 'decommissioned') { ?>
 	<p>SSH Key Authority will not remove the keys from this decommissioned server while a server it still manages has the same host key: it could be the same machine.</p>
 	<?php } else { ?>
-	<p>SSH Key Authority refuses to sync to any of these servers until their host keys differ or the host key collision protection is switched off. Cloned machines share their host keys until they are regenerated.</p>
+	<p>SSH Key Authority refuses to sync to any of these servers until their host keys differ or the host key collision protection is switched off. Cloned machines share their host keys until they are regenerated.<?php if($this->get('admin')) { ?> If this is the same machine registered under more than one name, use "Add as alias of &hellip;".<?php } ?></p>
 	<?php } ?>
 </div>
 <?php } ?>
@@ -575,6 +594,40 @@ $supervision = SupervisionReport::of_server($this->get('server'));
 			<?php } ?>
 			<?php } ?>
 		</form>
+		<?php if($this->get('admin')) { ?>
+		<h3>Aliases</h3>
+		<p>Other names of this machine. The server is found under each of them, and no second entry can be added under one of them. SSH Key Authority connects to the hostname above.</p>
+		<form method="post" action="<?php outurl($this->data->relative_request_url)?>" class="form-inline server-alias-list">
+			<?php out($this->get('active_user')->get_csrf_field(), ESC_NONE) ?>
+			<?php if(count($this->get('aliases')) == 0) { ?>
+			<p class="text-muted">This server has no aliases.</p>
+			<?php } else { ?>
+			<ul class="list-unstyled">
+				<?php foreach($this->get('aliases') as $alias) { ?>
+				<li><code><?php out($alias) ?></code> <button type="submit" name="delete_alias" value="<?php out($alias) ?>" class="btn btn-default btn-xs" data-confirm="Remove this alias?"><span class="glyphicon glyphicon-trash"></span> Remove</button></li>
+				<?php } ?>
+			</ul>
+			<?php } ?>
+		</form>
+		<form method="post" action="<?php outurl($this->data->relative_request_url)?>" class="form-inline">
+			<?php out($this->get('active_user')->get_csrf_field(), ESC_NONE) ?>
+			<div class="form-group">
+				<label for="alias" class="sr-only">New alias</label>
+				<input type="text" id="alias" name="alias" class="form-control" placeholder="other.name.example" required>
+			</div>
+			<button type="submit" name="add_alias" value="1" class="btn btn-default">Add alias</button>
+		</form>
+		<h3>Make this server an alias of another server</h3>
+		<p>For a machine that was added twice under different names. This entry is removed and its name becomes an alias of the server named here, which takes over its accounts, access rules, leaders, notes and log. You see what will be moved before anything is changed.</p>
+		<form method="post" action="<?php outurl($this->data->relative_request_url)?>" class="form-inline">
+			<?php out($this->get('active_user')->get_csrf_field(), ESC_NONE) ?>
+			<div class="form-group">
+				<label for="alias_of" class="sr-only">Server to keep</label>
+				<input type="text" id="alias_of" name="alias_of" class="form-control" placeholder="hostname of the server to keep" required>
+			</div>
+			<button type="submit" class="btn btn-default">Add as alias of this server&hellip;</button>
+		</form>
+		<?php } ?>
 	</div>
 	<div class="tab-pane fade" id="log">
 		<h2 class="sr-only">Log</h2>

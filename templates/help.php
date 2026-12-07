@@ -169,7 +169,7 @@ $security_config = $this->get('security_config');
 						Your server has the same SSH host key as the named servers, so SSH Key Authority cannot tell them apart and refuses to sync to any of them.
 						<ul>
 							<li>If they are different machines, they were most likely cloned from one another: regenerate the SSH host keys on all but one of them, then clear the host key on the "Settings" page of each changed server. If the machines have to share their host keys, an administrator of SSH Key Authority can switch the protection off (<code>host_key_collision_protection</code>).</li>
-							<li>If they are the same machine registered more than once, remove the extra entries.</li>
+							<li>If they are the same machine registered more than once, an administrator opens the entry that should go and uses "Add as alias of &hellip;" on its page: its accounts, access rules and leaders move to the entry that stays, and its name is kept as an alias.</li>
 						</ul>
 					</dd>
 					<?php } ?>
@@ -190,7 +190,7 @@ $security_config = $this->get('security_config');
 						</ul>
 					</dd>
 					<dt>Multiple hosts with same IP address: <em>names</em></dt>
-					<dd>The named servers resolve to the same IP address as your server and are reached on the same port (and through the same jumphosts). SSH Key Authority refuses to sync to any of them until only one entry remains. Usually this is the same machine registered more than once: remove the extra entries. A decommissioned server that shares its address with a managed server is not cleaned up either, since that would remove the keys of the managed server.</dd>
+					<dd>The named servers resolve to the same IP address as your server and are reached on the same port (and through the same jumphosts). SSH Key Authority refuses to sync to any of them until only one entry remains. Usually this is the same machine registered under more than one name: an administrator opens the entry that should go and uses "Add as alias of &hellip;" on its page, which moves its accounts, access rules and leaders to the entry that stays and keeps the name as an alias. A decommissioned server that shares its address with a managed server is not cleaned up either, since that would remove the keys of the managed server.</dd>
 					<dt>Failed to connect during decommission: <em>reason</em></dt>
 					<dt>SSH connection timed out during decommission</dt>
 					<dt>Cannot access key directory during decommission</dt>
