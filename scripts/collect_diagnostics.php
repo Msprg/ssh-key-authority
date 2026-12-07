@@ -206,17 +206,20 @@ if(!$found) echo "(none)\n";
 /**
  * What the stored supervision text of a server amounts to. Since 1.7.2 a line that starts with "Limited: " or
  * "Not scanned: " is not an error (this script does not load the application, so it sorts the lines itself).
- * @return string 'ok', 'limited', 'not scanned' or 'error'
+ * Since 1.7.3 a run that did not reach the server keeps the findings of the last one that did, so a
+ * "Not scanned" line can stand next to problems.
+ * @return string 'ok', 'limited', 'not scanned', 'not scanned, problems kept' or 'error'
  */
 function supervision_state($text) {
-	$state = 'ok';
+	$limited = false; $not_scanned = false; $problem = false;
 	foreach(explode("\n", (string)$text) as $line) {
-		if(trim($line) === '') continue;
-		if(strncmp($line, 'Limited: ', 9) === 0) { if($state == 'ok') $state = 'limited'; }
-		elseif(strncmp($line, 'Not scanned: ', 13) === 0) { $state = 'not scanned'; }
-		else return 'error';
+		if(trim($line) === '' || $line[0] === ' ' || $line[0] === "\t") continue;
+		if(strncmp($line, 'Limited: ', 9) === 0) $limited = true;
+		elseif(strncmp($line, 'Not scanned: ', 13) === 0) $not_scanned = true;
+		else $problem = true;
 	}
-	return $state;
+	if($not_scanned) return $problem ? 'not scanned, problems kept' : 'not scanned';
+	return $problem ? 'error' : ($limited ? 'limited' : 'ok');
 }
 
 section('Managed servers sharing a host key (what the "same host key" check compares)');
@@ -236,7 +239,7 @@ foreach($servers as $s) {
 	if($s['key_management'] != 'keys') continue;
 	$state = supervision_state(isset($s['key_supervision_error']) ? $s['key_supervision_error'] : '');
 	$states[$state] = (isset($states[$state]) ? $states[$state] : 0) + 1;
-	if($s['sync_status'] == 'sync success' && ($state == 'error' || $state == 'not scanned')) {
+	if($s['sync_status'] == 'sync success' && ($state != 'ok' && $state != 'limited')) {
 		echo "{$s['hostname']}\t{$state}\t".str_replace("\n", ' | ', trim($s['key_supervision_error']))."\n";
 	}
 }

@@ -40,6 +40,7 @@ class Server extends Record {
 
 		$text = "KeysScope=\"server:{$this->hostname}\" KeysRequester=\"{$this->active_user->uid}\"";
 		foreach($details as $key => $value) {
+			if(is_array($value)) $value = implode(' | ', $value);
 			$safe_value = ($value === null) ? '' : (is_bool($value) ? ($value ? 'true' : 'false') : (string)$value);
 			$text .= ' Keys'.ucfirst($key).'="'.str_replace('"', '', $safe_value).'"';
 		}
@@ -52,6 +53,11 @@ class Server extends Record {
 	* Write property changes to database and log the changes.
 	* Triggers a resync if certain settings are changed.
 	*/
+	/**
+	* True while sync_report() stores a status whose message it has just logged
+	*/
+	private $sync_status_logged = false;
+
 	public function update() {
 		$changes = parent::update();
 		$resync = false;
@@ -69,6 +75,21 @@ class Server extends Record {
 			case 'host_key':
 				if(empty($change->new_value)) $resync = true;
 				break;
+			}
+			if($change->field == 'sync_status' && $this->sync_status_logged) {
+				// sync_report() logged the status message of this change; a second line that says
+				// "Sync status changed from ... to ..." adds nothing to it
+				continue;
+			}
+			if($change->field == 'key_supervision_error') {
+				// Log the findings that came and went, not the whole text before and after. That a
+				// server was not scanned is not logged here: the connection is the business of the
+				// sync, which the scan queues and which logs the failure once.
+				$changed = SupervisionReport::changes($change->old_value, $change->new_value);
+				if(!empty($changed['added']) || !empty($changed['removed'])) {
+					$this->log(array('action' => 'Supervision change', 'added' => $changed['added'], 'removed' => $changed['removed']));
+				}
+				continue;
 			}
 			$this->log(array('action' => 'Setting update', 'value' => $change->new_value, 'oldvalue' => $change->old_value, 'field' => ucfirst(str_replace('_', ' ', $change->field))));
 		}
@@ -486,12 +507,19 @@ class Server extends Record {
 	public function sync_report($status, $logmsg) {
 		if(is_null($this->id)) throw new BadMethodCallException('Server must be in directory before sync reporting can be done');
 		$prevlogmsg = $this->get_last_sync_event();
+		$logged = false;
 		if(is_null($prevlogmsg) || $logmsg != json_decode($prevlogmsg->details)->value) {
 			$logmsg = array('action' => 'Sync status change', 'value' => $logmsg);
 			$this->log($logmsg);
+			$logged = true;
 		}
 		$this->sync_status = $status;
-		$this->update();
+		$this->sync_status_logged = $logged;
+		try {
+			$this->update();
+		} finally {
+			$this->sync_status_logged = false;
+		}
 	}
 
 	/**
@@ -838,7 +866,7 @@ class Server extends Record {
 		try {
 			$connection->file_put_contents($filename, $file_content);
 		} catch (SSHException $e) {
-			return "Could not save status info in {$filename}: {$e->getMessage()}";
+			return SupervisionReport::STATUS_FILE_FAILED . "{$filename}: {$e->getMessage()}";
 		}
 		return null;
 	}

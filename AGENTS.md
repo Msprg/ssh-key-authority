@@ -94,6 +94,15 @@ This document gives AI agents enough context to work safely in this repo.
   or the sshd configuration: how the target is set up, not an error) and everything else (a problem). Only
   problems are shown red and reach the monitoring status file as `key_supervision_error`. Pages must go through
   `SupervisionReport` instead of testing the column for null, and a new message of the scan has to pick its kind.
+  A scan that cannot connect queues one sync if the sync status is not a failure yet and no request waits (once
+  per failure, then only when the host facts are older than six hours, so a sync that succeeds cannot loop), so
+  a server that stopped accepting the sync key does not stay "Synced successfully" until somebody changes it.
+  A run that does not get through keeps the findings of the last one that did (`SupervisionReport::kept_text()`;
+  lines about how one run went, such as an unwritable status file, are not findings and are not kept).
+  Changes are logged as one "Supervision change" event with the findings that came and went
+  (`SupervisionReport::changes()` in `Server::update()`); "Not scanned" lines are never logged, the sync status
+  records the connection. `Server::update()` also does not log `sync_status` when `sync_report()` has just logged
+  the message of that change. Do not go back to logging whole texts or both lines.
   Which `~/.ssh/authorized_keys` files the scan reads is decided per account by `SshdConfig::authorized_keys_paths()`
   on the configuration read with `ServerHostFacts::read_sshd_config()`: the same evaluation as "Troubleshoot
   access" (first value wins). Do not go back to a check of its own; "last line wins" disagreed with sshd.

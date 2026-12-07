@@ -33,6 +33,10 @@ class SupervisionReport {
 	const LIMITED = 'Limited: ';
 	/** Start of the problem line for a scan that broke off on a server that was reached */
 	const SCAN_FAILED = 'Scan failed: ';
+	/** Start of the problem line for a status file that could not be written (Server::update_status_file()) */
+	const STATUS_FILE_FAILED = 'Could not save status info in ';
+	/** Start of what releases before 1.7 stored for any run that failed, a failed connection included */
+	const LEGACY_FAILED = 'Exception while reading keys';
 
 	/** @var string[] Lines that say what is wrong */
 	public $problems = array();
@@ -40,6 +44,8 @@ class SupervisionReport {
 	public $limits = array();
 	/** @var string[] Lines that say why the server was not scanned, without the prefix */
 	public $not_scanned = array();
+	/** @var bool Whether the text was written by a release that put findings in front of a "Not scanned" line */
+	private $mixed_by_old_release = false;
 
 	/**
 	 * @param string|null $text The stored text (server.key_supervision_error), null if nothing is stored
@@ -54,6 +60,9 @@ class SupervisionReport {
 			if(!is_null($last) && ($line[0] === ' ' || $line[0] === "\t")) {
 				$this->{$last}[count($this->{$last}) - 1] .= "\n".$line;
 			} elseif(strncmp($line, self::NOT_SCANNED, strlen(self::NOT_SCANNED)) === 0) {
+				// Since 1.7.3 this line comes first. 1.7.0 and 1.7.1 put it behind what a scan that
+				// broke off had noted until then
+				if(!is_null($last) && $last !== 'not_scanned') $this->mixed_by_old_release = true;
 				$this->not_scanned[] = substr($line, strlen(self::NOT_SCANNED));
 				$last = 'not_scanned';
 			} elseif(strncmp($line, self::LIMITED, strlen(self::LIMITED)) === 0) {
@@ -124,6 +133,62 @@ class SupervisionReport {
 			}
 		}
 		return false;
+	}
+
+	/**
+	 * The findings of the scan, a line each as stored: problems first, then the limits. Why a server was not
+	 * scanned is not among them: that is a state of the connection, which the sync status records.
+	 *
+	 * @return string[]
+	 */
+	public function findings(): array {
+		$findings = $this->problems;
+		foreach($this->limits as $limit) $findings[] = self::LIMITED.$limit;
+		return $findings;
+	}
+
+	/**
+	 * What a run that did not get through keeps of this report: the findings of the last scan that did, as
+	 * stored text. They are the best that is known about the server until a scan succeeds again, and putting
+	 * them aside for one failed connection made the stored text (and the log) flip back and forth.
+	 *
+	 * Lines that say how one run went are not findings of a scan and are left out: a status file that could
+	 * not be written (the run that reaches the server writes it again and says so itself), what old releases
+	 * stored for a failed run, and an earlier "Scan failed" line when this run reports a scan failure of its
+	 * own. A run that did not even connect keeps that line: nothing has shown yet that the scan works again.
+	 *
+	 * @param bool $scan_failed_now Whether the run that asks reached the server and broke off
+	 */
+	public function kept_text(bool $scan_failed_now): string {
+		// Text of 1.7.0/1.7.1 for a scan that did not finish: what stands in it is not the result of a scan
+		if($this->mixed_by_old_release) return '';
+		$kept = array();
+		foreach($this->findings() as $finding) {
+			$skip = array(self::STATUS_FILE_FAILED, self::LEGACY_FAILED);
+			if($scan_failed_now) $skip[] = self::SCAN_FAILED;
+			foreach($skip as $start) {
+				if(strncmp($finding, $start, strlen($start)) === 0) continue 2;
+			}
+			$kept[$finding] = true;
+		}
+		return empty($kept) ? '' : implode("\n", array_keys($kept))."\n";
+	}
+
+	/**
+	 * What changed between two stored texts, for the log: the findings that are new and the ones that are no
+	 * longer reported. The order of the lines and "Not scanned" lines do not count.
+	 *
+	 * @param string|null $old
+	 * @param string|null $new
+	 * @return array{added: string[], removed: string[]}
+	 */
+	public static function changes($old, $new): array {
+		$before = (new SupervisionReport($old))->findings();
+		$after = (new SupervisionReport($new))->findings();
+		return array(
+			'added' => array_values(array_diff($after, $before)),
+			'removed' => array_values(array_diff($before, $after)),
+		);
 	}
 
 	/**

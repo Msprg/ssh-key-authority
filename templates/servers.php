@@ -145,9 +145,11 @@
 								$supervision = SupervisionReport::of_server($server);
 								if($supervision->has_problems()) {
 									$supervision_error = trim(strtok($supervision->problems[0], "\n"));
+									// A run that did not reach the server keeps what the last one that did reported
+									if($supervision->was_not_scanned()) $supervision_error .= ' (reported by the last scan that got through; the last run did not reach the server: '.$supervision->not_scanned[0].')';
 								} elseif($supervision->not_scanned_is_news($server->sync_status)) {
 									$supervision_note = 'The last scan for external keys did not look at this server: '.$supervision->not_scanned[0];
-								} elseif($supervision->is_limited() && !$supervision->was_not_scanned()) {
+								} elseif($supervision->is_limited()) {
 									$supervision_note = 'External key supervision is limited on this server: '.implode('; ', $supervision->limits);
 								}
 							}

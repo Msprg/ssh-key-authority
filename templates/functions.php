@@ -72,6 +72,17 @@ function show_event($event) {
 	case 'Sync status change':
 		$details = 'Sync status: '.hesc($json->value);
 		break;
+	case 'Supervision change':
+		// Findings of the scan for external keys that came or went (text from target servers: escaped)
+		$parts = array();
+		foreach(array('added' => 'new', 'removed' => 'no longer reported') as $key => $label) {
+			if(empty($json->{$key})) continue;
+			$quoted = array();
+			foreach($json->{$key} as $finding) $quoted[] = '<q>'.hesc($finding).'</q>';
+			$parts[] = $label.': '.implode(', ', $quoted);
+		}
+		$details = 'External key supervision, '.implode('; ', $parts);
+		break;
 	}
 	?>
 	<tr>

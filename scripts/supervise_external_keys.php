@@ -23,6 +23,8 @@ $active_user = User::get_keys_sync_user();
 
 /** Seconds after which the facts collected from a target server are collected again */
 const HOST_FACTS_MAX_AGE = 900;
+/** Seconds after which a server the scan cannot reach, but whose sync status shows no failure, gets another sync */
+const SYNC_NUDGE_INTERVAL = 6 * 3600;
 /** A server that takes longer than this many seconds gets its duration printed to the log */
 const SLOW_SERVER_SECONDS = 5;
 /** Width of the column external_key.type (migrations/014.php) */
@@ -80,16 +82,37 @@ foreach ($servers as $listed_server) {
 		unset($keys[$server->id]);
 		$unscanned_servers[$server->id] = true;
 		// Whatever it was, the keys of this server were not looked at, and what was noted before the failure
-		// (limits of a scan that did not finish) says nothing any more.
+		// (limits of a scan that did not finish) says nothing any more. The findings of the last scan that
+		// got through stay: one failed connection must not put them aside and the next run bring them back.
+		$stored_report = new SupervisionReport($stored_error);
 		if ($ssh === null && $e instanceof SSHException) {
 			// The connection did not come about. The message is the one the sync shows as its status, and
 			// the marker tells the readers of this text (SupervisionReport) that nothing was looked at.
-			$error_string = SupervisionReport::NOT_SCANNED . $e->getMessage() . "\n";
+			$error_string = SupervisionReport::NOT_SCANNED . $e->getMessage() . "\n" . $stored_report->kept_text(false);
+			// A sync runs only when something changes, so the status of this server may still say
+			// "Synced successfully" from the time the connection worked. The sync connects in the same
+			// way: have it try once, so that its status says what is the matter. A failing sync
+			// schedules its own retries, which is why a server that is failing already is left alone.
+			// Should the sync get through where the scan does not, its status stays as it is and the
+			// next run would ask again: so ask when this failure is new, and after that only when
+			// nothing has reached the server for hours (a sync that gets through notes the time).
+			try {
+				if ($server->sync_status != 'sync failure' && !$server->has_sync_request()) {
+					$failure_is_new = !in_array($e->getMessage(), $stored_report->not_scanned, true);
+					$facts = ServerHostFacts::load($server);
+					if ($failure_is_new || $facts === null || $facts['age'] > SYNC_NUDGE_INTERVAL) {
+						$server->sync_access();
+						echo "Queued a sync, the sync status does not show the failure yet\n";
+					}
+				}
+			} catch (Throwable $queue_error) {
+				error_log("Could not queue a sync of {$server->hostname}: " . $queue_error->getMessage());
+			}
 		} else {
 			// The server was reached and the scan broke off. Nothing else reports that (the sync may well
 			// succeed), so it is a problem: shown as an error and passed on to monitoring. Where it came
 			// from is of use to whoever has to find the cause.
-			$error_string = SupervisionReport::SCAN_FAILED . $e->getMessage() . "\n";
+			$error_string = SupervisionReport::SCAN_FAILED . $e->getMessage() . "\n" . $stored_report->kept_text(true);
 			$cause = $e;
 			while ($cause->getPrevious() !== null) $cause = $cause->getPrevious();
 			error_log("Reading external keys of {$server->hostname} failed: " . get_class($e) . ": " . $e->getMessage() . " ({$e->getFile()}:{$e->getLine()})"

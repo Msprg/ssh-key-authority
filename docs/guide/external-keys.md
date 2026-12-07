@@ -200,10 +200,16 @@ everything. It stays until somebody changes the permissions or the key supervisi
 reported as an error, and it does not make the [monitoring check](#status-file-and-monitoring) warn. It does
 mean that keys in the files the scan cannot read are not found.
 
+When the findings of a server change, its log gets one entry that names the findings that are new and the
+ones that are no longer reported. That a server was not scanned is not logged by the scan: the sync connects
+in the same way and logs the failure as its status. The scan itself therefore adds no entry when a
+connection fails for one run and works again in the next. If the sync that the scan queued failed as well, the
+log shows that as a sync status change, and the recovery with the retry half an hour later.
+
 | Message | Kind | Cause |
 | --- | --- | --- |
-| `Not scanned: <reason>` | not scanned | the connection failed, so nothing on the server was looked at. The reason is the one the sync shows as status. The status file on the server is not written in this case |
-| `Scan failed: <reason>` | problem | the server was reached but the scan broke off, for example because `/etc/passwd` or the sshd configuration could not be read for a reason other than permissions. Nothing on the server was looked at; details are in the error log |
+| `Not scanned: <reason>` | not scanned | the connection failed, so nothing on the server was looked at. The reason is the one the sync shows as status. If the sync status does not show a failure yet (a sync only runs when something changes), the scan queues one sync so that it does (once per failure, and again only when nothing has reached the server for six hours). The status file on the server is not written in this case, and what the last scan that got through reported stays stored and shown next to this line |
+| `Scan failed: <reason>` | problem | the server was reached but the scan broke off, for example because `/etc/passwd` or the sshd configuration could not be read for a reason other than permissions. Nothing on the server was looked at; details are in the error log. What the last scan that got through reported stays next to this line |
 | `Cannot read ~/.ssh/authorized_keys of <n> accounts (<reason>), keys in there are not supervised: <names>` | problem | the files exist but reading failed for a reason other than permissions (I/O error, stale NFS handle) |
 | `Limited: the keys-sync user is not allowed to read <files>, so the scan cannot tell which key files sshd honours and reads ~/.ssh/authorized_keys of every account` | limited | part of the sshd configuration is hidden from `keys-sync`. The scan reads the home key files of every scanned account, whatever the readable part says |
 | `Limited: <files> does not exist or the keys-sync user cannot see it ...` | limited | as above, for a missing file |

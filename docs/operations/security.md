@@ -298,7 +298,7 @@ Changes made through SKA are recorded in the database with the acting user and a
 - `entity_event`: events for users, groups and server accounts (keys added and removed, access granted and
   removed, members and leaders added and removed, setting changes).
 - `server_event`: events for servers (setting changes, including host key resets, leaders added and removed,
-  accounts added, sync status changes).
+  accounts added, sync status changes, findings of the scan for external keys that came or went).
 
 Administrators see all events on the Activity page. Users who lead at least one server or group see a narrower
 list there; others cannot open it.

@@ -104,7 +104,7 @@ $supervision = SupervisionReport::of_server($this->get('server'));
 		<li><?php out(ucfirst($reason)) ?></li>
 		<?php } ?>
 	</ul>
-	<p>Keys found there earlier stay listed until a scan succeeds.</p>
+	<p>Keys found there earlier stay listed until a scan succeeds<?php if($supervision->has_problems() || $supervision->is_limited()) { ?>, and so does what the last scan that got through reported<?php } ?>.</p>
 </div>
 <?php } ?>
 <?php if($supervision->is_limited()) { ?>
