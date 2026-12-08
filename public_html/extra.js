@@ -648,3 +648,24 @@ $(function() {
 		}
 	}
 });
+
+// Bulk action for servers: show the whole selection, and a field that only counts while its box is ticked
+$(function() {
+	$('button[data-bulk-show-all]').on('click', function() {
+		$(this).closest('ul').addClass('bulk-all');
+	});
+	$('input[data-bulk-enables]').each(function() {
+		var box = this;
+		var field = document.getElementById($(box).data('bulk-enables'));
+		function apply() {
+			field.readOnly = !box.checked;
+			field.placeholder = box.checked ? 'Empty: remove the jumphosts' : 'Leave unchanged';
+		}
+		$(box).on('change', apply);
+		// Typing into the field is a quicker way to say "change it" than finding the box first
+		$(field).on('focus', function() {
+			if(!box.checked) { box.checked = true; apply(); }
+		});
+		apply();
+	});
+});

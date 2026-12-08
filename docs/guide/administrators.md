@@ -26,7 +26,7 @@ changes, such as the LDAP update adding users to LDAP groups. It is not a person
 | Task | Administrators | Others |
 |---|---|---|
 | Add servers, one or several | yes | yes, every logged-in user |
-| Bulk actions on servers, add and remove server leaders | yes | no |
+| Bulk actions on servers (sync, settings, accounts, access, leaders) | yes | no |
 | Change server settings (hostname, port, key management, ...) | yes | leaders can only clear the host key, and only with `host_key_reset_restriction = 0` |
 | Server **Notes** and **Contact** tabs | yes | not shown |
 | User **Settings** tab, delete or add keys for another user, reassign servers | yes | no |
@@ -84,17 +84,35 @@ touched. New servers are set up exactly like servers added one at a time.
 ### Bulk actions on servers
 
 Administrators see a checkbox in front of each server in the server list (the one in the header selects all).
-Tick servers and click **Perform a Bulk action on selected servers**. The next page offers two actions:
+Tick servers and click **Perform a Bulk action on selected servers**. The next page names the selected
+servers at the top and has one tab per kind of action: **Sync**, **Settings**, **Accounts**, **Access** and
+**Leaders**. It keeps the selection, so several actions can be performed in a row. After each one a table at
+the top says for every server whether it was changed or skipped, and why.
 
+- **Sync now** queues a sync of each selected server. Servers whose keys are not managed by SKA and servers
+  that have a sync waiting already are skipped.
+- **Settings** changes the key management mode, the SSH port and the jumphosts. Only what is filled in is
+  changed; a server that has the value already is skipped. The changes are logged and queue a sync like on
+  the settings tab of a server. Setting servers to "decommissioned" shows the affected servers and asks for
+  confirmation first.
+- **Add an account to all selected servers** adds a login account of that name where it does not exist.
+- **Grant access on all selected servers** gives a user or group access to the account of the given name on
+  each server, optionally with access options. Servers without that account are skipped unless "Add the
+  account to servers that do not have it" is ticked. A confirmation page lists what will happen per server.
+  Each server's leaders get the usual mail, one per server.
+- **Revoke access on all selected servers**: a table lists the access rules set directly on accounts of the
+  selected servers, with the number of servers that have the rule. **Revoke access** removes that rule from
+  the account of that name on all of them, after a confirmation page. Access that comes from a group is not
+  touched.
 - **Add a new leader to all selected servers**: enter a user or group name. It is added to each selected server
   that does not already have it. One email lists the servers it was added to; for a group it goes to the
   group's user members. The reporting address gets a copy.
 - **Remove leaders from all selected servers**: a table lists every leader of any selected server with the
   number of selected servers it leads. **Remove leader** removes it from all of them. No email is sent.
 
-Both are logged on each affected server. A server without leaders shows "Server has no leaders" in the
-leaders column of the server list, highlighted in red if its keys are managed by SKA; nothing stops you from
-removing the last one.
+Everything is logged on each affected server or account, as if it had been done there. A server without
+leaders shows "Server has no leaders" in the leaders column of the server list, highlighted in red if its
+keys are managed by SKA; nothing stops you from removing the last one.
 
 ### Server settings
 

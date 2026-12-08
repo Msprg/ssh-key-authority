@@ -28,6 +28,7 @@ class SyncRequestDirectory extends DBDirectory {
 	/**
 	* Create the new sync request in the database.
 	* @param SyncRequest $req object to add
+	* @return bool true if a request was added, false if one that is waiting already covers it
 	*/
 	public function add_sync_request(SyncRequest $req) {
 		if(is_null($req->account_name) && is_null($req->execution_time)) {
@@ -42,7 +43,7 @@ class SyncRequestDirectory extends DBDirectory {
 			$stmt->close();
 			if($row) {
 				$req->id = $row[0];
-				return;
+				return false;
 			}
 		}
 		$stmt = $this->database->prepare("INSERT IGNORE INTO sync_request SET server_id = ?, account_name = ?, execution_time = ?");
@@ -62,9 +63,10 @@ class SyncRequestDirectory extends DBDirectory {
 			if(!$row || $row[0]) {
 				$whole_server = new SyncRequest;
 				$whole_server->server_id = $req->server_id;
-				$this->add_sync_request($whole_server);
+				return $this->add_sync_request($whole_server);
 			}
 		}
+		return $inserted;
 	}
 
 	/**

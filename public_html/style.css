@@ -596,3 +596,40 @@ textarea {
 /* Explanation of the sync status, opened by "Explain" on the server page */
 .sync-explanation { max-width: 60em; }
 .sync-explanation ul { margin: 0.5em 0; padding-left: 1.5em; }
+
+/* Bulk action for servers */
+.bulk-selection {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 0.4em 1.5em;
+	margin: 1em 0 1.5em;
+	padding: 0.8em 1em;
+	border: 1px solid #ddd;
+	border-left: 4px solid #337ab7;
+	border-radius: 4px;
+	background-color: #f8f8f8;
+}
+.bulk-selection-count { white-space: nowrap; }
+.bulk-selection-count strong { font-size: 1.3em; }
+.bulk-selection-count .btn { margin-left: 0.6em; vertical-align: baseline; }
+.bulk-selection-names {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.2em 1.2em;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.bulk-selection-names .bulk-more { display: none; }
+.bulk-selection-names.bulk-all .bulk-more { display: list-item; }
+.bulk-selection-names.bulk-all .bulk-more-toggle { display: none; }
+.bulk-lead { margin-bottom: 1em; }
+.bulk-actions > .tab-pane { padding-top: 0.5em; max-width: 70em; }
+.bulk-actions .panel-title { font-weight: bold; }
+.bulk-actions .panel > form > .table { margin-bottom: 0; }
+.bulk-actions .panel > form > .table td { vertical-align: middle; }
+.bulk-actions #bulk_access_options .form-control { margin-bottom: 0.5em; }
+#bulk_results .panel-title small { margin-left: 0.6em; color: inherit; font-size: 85%; }
+#bulk_results .panel-body { padding-bottom: 0; }
+.bulk-confirm-buttons { margin-top: 1em; }

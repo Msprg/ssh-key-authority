@@ -280,3 +280,56 @@ function show_finding_icon($status) {
 	list($class, $title) = $icons[$status] ?? $icons['info'];
 	?><span class="glyphicon <?php out($class) ?>" title="<?php out($title) ?>"></span><span class="sr-only"><?php out($title) ?>:</span><?php
 }
+
+/**
+* The table of what a bulk action did (or, before a confirmation, would do) to each server
+* @param array $results as returned by ServerBulkAction
+* @param bool $planned true if nothing has been done yet
+*/
+function show_bulk_results(array $results, bool $planned = false) {
+	$labels = array(
+		ServerBulkAction::CHANGED => array('success', $planned ? 'Will change' : 'Changed'),
+		ServerBulkAction::SKIPPED => array('default', $planned ? 'Will be skipped' : 'Skipped'),
+		ServerBulkAction::FAILED => array('danger', 'Failed'),
+	);
+	?>
+	<div class="ska-scroll-container">
+		<table class="table table-condensed table-bordered bulk-results">
+			<thead>
+				<tr>
+					<th>Server</th>
+					<th>Result</th>
+					<th>Details</th>
+				</tr>
+			</thead>
+			<tbody>
+				<?php foreach($results as $result) { list($class, $label) = $labels[$result['outcome']]; ?>
+				<tr>
+					<td><a href="<?php outurl('/servers/'.urlencode($result['server']->hostname))?>" class="server"><?php out($result['server']->hostname)?></a></td>
+					<td><span class="label label-<?php out($class)?>"><?php out($label)?></span></td>
+					<td><?php out($result['detail'])?></td>
+				</tr>
+				<?php } ?>
+			</tbody>
+		</table>
+	</div>
+	<?php
+}
+
+/**
+* One sentence that counts the outcomes of a bulk action
+* @param array $results as returned by ServerBulkAction
+* @param bool $planned true if nothing has been done yet
+* @return string e.g. "12 servers changed, 3 skipped"
+*/
+function bulk_results_summary(array $results, bool $planned = false) {
+	$counts = array(ServerBulkAction::CHANGED => 0, ServerBulkAction::SKIPPED => 0, ServerBulkAction::FAILED => 0);
+	foreach($results as $result) {
+		$counts[$result['outcome']]++;
+	}
+	$changed = $counts[ServerBulkAction::CHANGED];
+	$text = $changed.' server'.($changed == 1 ? '' : 's').($planned ? ' will change' : ' changed');
+	if($counts[ServerBulkAction::SKIPPED] > 0) $text .= ', '.$counts[ServerBulkAction::SKIPPED].($planned ? ' will be skipped' : ' skipped');
+	if($counts[ServerBulkAction::FAILED] > 0) $text .= ', '.$counts[ServerBulkAction::FAILED].' failed';
+	return $text;
+}

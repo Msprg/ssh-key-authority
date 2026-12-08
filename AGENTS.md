@@ -85,6 +85,11 @@ This document gives AI agents enough context to work safely in this repo.
   only place that deletes a server row, and it writes access rows directly (to keep who granted them and
   when), so it logs "Access add", "Member add" and the like itself: a new table that hangs on a server or an
   account needs a place there.
+- Bulk actions on servers (server list, admins only): `views/servers_bulk_action.php` asks, `ServerBulkAction`
+  does it server by server through the same model methods as the page of one server or account (so events,
+  mails and syncs are the same) and returns one result per server (changed / skipped / failed and why), which
+  the page shows. Actions that take access away or hand it out (decommission, grant, revoke) are run with
+  `$dry_run` first and shown on `servers_bulk_confirm`; a new action of that kind needs a dry run too.
 - Records: `Record::update()` writes only the fields this object assigned or changed and refreshes the rest
   from the database. Jobs hold objects for minutes; writing a whole stale row back is what used to turn a fresh
   "Synced successfully" red and put a cleared host key back. Do not reintroduce "write whatever differs".

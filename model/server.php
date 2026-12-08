@@ -875,13 +875,14 @@ class Server extends Record {
 
 	/**
 	* Trigger a sync for all accounts on this server.
+	* @return bool true if a sync was queued, false if one is waiting to be run already
 	*/
 	public function sync_access() {
 		global $sync_request_dir;
 		$sync_request = new SyncRequest;
 		$sync_request->server_id = $this->id;
 		$sync_request->account_name = null;
-		$sync_request_dir->add_sync_request($sync_request);
+		return $sync_request_dir->add_sync_request($sync_request);
 	}
 
 	/**
